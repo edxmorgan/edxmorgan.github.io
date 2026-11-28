@@ -1,0 +1,2 @@
+import {infer,recommend,exactEndgame} from './engine.js';
+self.onmessage=({data})=>{try{const result=infer(data.config,{timeMs:data.timeMs});self.postMessage({type:'probabilities',id:data.id,result:{...result,pool:undefined}});const plan=data.planning?(exactEndgame(data.config,result)??recommend(data.config,result)):null;self.postMessage({type:'complete',id:data.id,plan});}catch(error){self.postMessage({type:'error',id:data.id,error:error.message});}};
