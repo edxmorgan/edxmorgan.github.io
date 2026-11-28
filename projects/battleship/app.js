@@ -1,7 +1,7 @@
 import {placements,prepare,bit,randomFleet} from './engine.js';
 const $=id=>document.getElementById(id),coord=i=>String.fromCharCode(65+Math.floor(i/state.size))+(i%state.size+1);
-let state={size:10,fleet:[5,4,3,3,2],noTouch:false,board:Array(100).fill(0),sunk:[],practice:false,hidden:null},started=false,tool='menu',selected=[],history=[],result=null,plan=null,worker=null,job=0,timer=null,busy=false;
-const defaultRows=[{length:5,count:1},{length:4,count:1},{length:3,count:2},{length:2,count:1}];let rows=defaultRows.map(x=>({...x}));
+let state={size:10,fleet:[4,3,3,2,2,2,1,1,1,1],noTouch:false,board:Array(100).fill(0),sunk:[],practice:false,hidden:null},started=false,tool='menu',selected=[],history=[],result=null,plan=null,worker=null,job=0,timer=null,busy=false;
+const defaultRows=[{length:4,count:1},{length:3,count:2},{length:2,count:3},{length:1,count:4}];let rows=defaultRows.map(x=>({...x}));
 function save(){try{localStorage.setItem('fleet-signal-v1',JSON.stringify(state));}catch{/* Storage can be disabled. */}}
 function status(message,type=''){ $('status').textContent=message;$('status').className='status '+type;}
 function stop(){clearTimeout(timer);worker?.terminate();worker=null;job++;busy=false;$('calculate').textContent='Update';}
@@ -59,7 +59,7 @@ function editor(){
   $('fleet-editor').replaceChildren();rows.forEach((row,index)=>{const el=document.createElement('div');el.className='editor-row';for(const [key,label] of [['length','Ship length'],['count','Quantity']]){const input=document.createElement('input');input.type='number';input.min=1;input.max=key==='length'?$('size').value:20;input.value=row[key];input.setAttribute('aria-label',label+' for ship type '+(index+1));input.oninput=()=>{row[key]=Number(input.value);totals();};el.append(input);}const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.setAttribute('aria-label','Remove ship type '+(index+1));remove.onclick=()=>{rows.splice(index,1);editor();};el.append(remove);$('fleet-editor').append(el);});totals();
 }
 function totals(){const ships=rows.reduce((n,r)=>n+r.count,0),cells=rows.reduce((n,r)=>n+r.count*r.length,0);$('setup-total').textContent=ships+' ships · '+cells+' occupied squares · '+Math.round(cells/(Number($('size').value)**2)*100)+'% of the board';}
-function openSetup(){if($('controls-dialog').open)$('controls-dialog').close();stop();if(started){$('size').value=state.size;$('touching').value=state.noTouch?'forbid':'allow';$('practice').checked=state.practice;const counts={};state.fleet.forEach(n=>counts[n]=(counts[n]||0)+1);rows=Object.entries(counts).map(([n,count])=>({length:Number(n),count})).sort((a,b)=>b.length-a.length);}$('setup-error').textContent='';$('close-setup').hidden=!started;editor();$('setup').showModal();}
+function openSetup(useDefaults=false){if($('controls-dialog').open)$('controls-dialog').close();stop();if(started){$('size').value=state.size;$('touching').value=state.noTouch?'forbid':'allow';$('practice').checked=state.practice;const counts={};(useDefaults?defaultRows.flatMap(r=>Array(r.count).fill(r.length)):state.fleet).forEach(n=>counts[n]=(counts[n]||0)+1);rows=Object.entries(counts).map(([n,count])=>({length:Number(n),count})).sort((a,b)=>b.length-a.length);}$('setup-error').textContent='';$('close-setup').hidden=!started;editor();$('setup').showModal();}
 function hiddenFleet(config){const lists=config.fleet.map(n=>placements(config.size,n));const chosen=[];let nodes=0;
   function visit(d,forbidden){if(++nodes>150000)throw Error('This fleet is difficult to place. Reduce the number of ships or allow touching.');if(d===lists.length)return true;
     const options=[...lists[d]];for(let i=options.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[options[i],options[j]]=[options[j],options[i]];}
@@ -75,7 +75,7 @@ $('setup-form').onsubmit=e=>{e.preventDefault();try{
 }catch(error){$('setup-error').textContent=error.message;}};
 function resumeSession(){render();if(!result&&$('auto').checked)calculate();else status(result?'Calculation ready.':'Calculate to refresh probabilities.');}
 $('close-setup').onclick=()=>{$('setup').close();resumeSession();};$('setup').addEventListener('cancel',e=>{if(!started)e.preventDefault();else setTimeout(resumeSession,0);});
-$('new-game').onclick=openSetup;$('edit-fleet').onclick=openSetup;$('add-type').onclick=()=>{rows.push({length:2,count:1});editor();};$('size').onchange=editor;
+$('new-game').onclick=()=>openSetup(true);$('edit-fleet').onclick=()=>openSetup();$('add-type').onclick=()=>{rows.push({length:2,count:1});editor();};$('size').onchange=editor;
 $('tools').onclick=e=>{const b=e.target.closest('[data-tool]');if(!b)return;tool=b.dataset.tool;selected=[];document.querySelectorAll('[data-tool]').forEach(el=>el.classList.toggle('active',el===b));render();};
 $('confirm-sunk').onclick=()=>{try{if(!selected.length)throw Error('Select every square of the sunk ship first.');const next=structuredClone(state);selected.forEach(i=>next.board[i]=3);next.sunk.push([...selected]);prepare(next);snapshot();state=next;changed();}catch(error){status(error.message,'error');}};
 $('cancel-sunk').onclick=()=>{selected=[];tool='menu';render();};$('undo').onclick=()=>{if(!history.length)return;state=JSON.parse(history.pop());changed();};$('calculate').onclick=calculate;$('percentages').onchange=render;$('planning').onchange=()=>{if(started)calculate();};$('budget').onchange=()=>{if(started&&$('auto').checked)calculate();};$('auto').onchange=()=>{if($('auto').checked&&started&&!result)calculate();};
