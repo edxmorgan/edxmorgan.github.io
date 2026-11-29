@@ -14,9 +14,9 @@ export function placements(size, length) {
       for(let dy=-1;dy<=1;dy++) for(let dx=-1;dx<=1;dx++) if(y+dy>=0&&y+dy<size&&x+dx>=0&&x+dx<size) halo |= bit((y+dy)*size+x+dx);
     }
     const words=Array.from({length:5},(_,k)=>Number(mask>>BigInt(k*32)&0xffffffffn)),blocks=Array.from({length:5},(_,k)=>Number(halo>>BigInt(k*32)&0xffffffffn));
-    out.push({cells,mask,halo,words,blocks});
+    Object.freeze(cells);Object.freeze(words);Object.freeze(blocks);out.push(Object.freeze({cells,mask,halo,words,blocks}));
   }
-  placementCache.set(key,out);return out;
+  Object.freeze(out);placementCache.set(key,out);return out;
 }
 export function prepare(config) {
   const {size,fleet,board,sunk=[],noTouch=false}=config;
@@ -55,13 +55,14 @@ function accumulator(size,rng,limit=4000) {
   },result(){const freq=Array(size*size).fill(0);for(const [p,w] of locations)for(const i of p.cells)freq[i]+=w;return {probabilities:freq.map(v=>sum?v/sum:0),count,ess:sum2?sum*sum/sum2:0,pool};}};
 }
 export function infer(config,options={}) {
+  if(!Number.isFinite(options.hitGuidance??8)||(options.hitGuidance??8)<0||(options.hitGuidance??8)>1e6)throw Error('Sampling guidance must be finite and between 0 and 1000000.');
   const start=performance.now(),model=prepare(config),{ships,hits,noTouch,unions}=model;
   const rng=options.rng??Math.random;
   if(!noTouch&&ships.length&&ships.every(s=>s.length===1))return singletonInference(config,model,rng,start);
   const totalMs=options.timeMs??2300,exactMs=options.exactMs??Math.min(300,totalMs*.2),maxNodes=options.maxNodes??100000;
   let nodes=0,interrupted=false; const chosen=[],indices=[];
   const previous=ships.map((s,i)=>ships.findLastIndex((other,j)=>j<i&&other.length===s.length));
-  let multiplicity=1;const groups=new Map();for(const ship of ships){const n=(groups.get(ship.length)||0)+1;groups.set(ship.length,n);multiplicity*=n;}let acc=accumulator(config.size,rng);
+  let multiplicity=1n;const groups=new Map();for(const ship of ships){const n=(groups.get(ship.length)||0)+1;groups.set(ship.length,n);multiplicity*=BigInt(n);}let acc=accumulator(config.size,rng);
   function visit(depth,occupied,forbidden){
     if(++nodes>maxNodes||(nodes%128===0&&performance.now()-start>exactMs)){interrupted=true;return;}
     if(hits & ~(occupied|unions[depth]))return;
@@ -77,12 +78,14 @@ export function infer(config,options={}) {
     const deadline=start+totalMs,maxAttempts=options.maxAttempts??1000000;
     const hitWords=Array.from({length:5},(_,k)=>Number(hits>>BigInt(k*32)&0xffffffffn));
     const capacity=Array(ships.length+1).fill(0);for(let d=ships.length-1;d>=0;d--)capacity[d]=capacity[d+1]+ships[d].length;
+    // Keep public cached data immutable without using frozen arrays in hot loops.
+    const proposalShips=ships.map(s=>s.list.map(p=>({placement:p,words:[...p.words],blocks:[...p.blocks]})));
     const candidateIds=ships.map(s=>new Int32Array(s.list.length)),candidateScores=ships.map(s=>new Float64Array(s.list.length));
     const missing=new Uint32Array(5),forbidden=new Uint32Array(5),guide=options.hitGuidance??8;
     while(attempts<maxAttempts&&(attempts%32!==0||performance.now()<deadline)){
       attempts++;missing.set(hitWords);forbidden.fill(0);let missingCount=hitWords.reduce((n,w)=>n+pop32(w),0),logWeight=0,valid=true;chosen.length=0;
       for(let d=0;d<ships.length;d++){
-        const list=ships[d].list,ids=candidateIds[d],scores=candidateScores[d];let count=0,totalScore=0;
+        const list=proposalShips[d],ids=candidateIds[d],scores=candidateScores[d];let count=0,totalScore=0;
         for(let j=0;j<list.length;j++){
           const w=list[j].words;
           if((w[0]&forbidden[0])||(w[1]&forbidden[1])||(w[2]&forbidden[2])||(w[3]&forbidden[3])||(w[4]&forbidden[4]))continue;
@@ -92,7 +95,7 @@ export function infer(config,options={}) {
         }
         if(!count){valid=false;break;}
         let at=0,pick=rng()*totalScore;while(at<count-1&&pick>=scores[at])pick-=scores[at++];
-        const p=list[ids[at]],w=p.words,block=noTouch?p.blocks:w;
+        const entry=list[ids[at]],p=entry.placement,w=entry.words,block=noTouch?entry.blocks:w;
         // Correct the guided sequential proposal, including all constraints.
         logWeight+=Math.log(totalScore/scores[at]);chosen.push(p);
         for(let k=0;k<5;k++){missingCount-=pop32(missing[k]&w[k]);missing[k]&=~w[k];forbidden[k]|=block[k];}
@@ -108,7 +111,7 @@ export function infer(config,options={}) {
   let max=0;result.probabilities.forEach((p,i)=>{if(config.board[i]===0)max=Math.max(max,p);});
   const best=result.probabilities.flatMap((p,i)=>config.board[i]===0&&p>0&&Math.abs(p-max)<1e-12?[i]:[]);
   const poolComplete=!interrupted&&result.count<=result.pool.length;
-  if(!interrupted){result.count*=multiplicity;result.ess=result.count;}
+  if(!interrupted){result.exactCount=(BigInt(result.count)*multiplicity).toString();result.count=Number(result.exactCount);result.ess=null;}
   return {...result,best,forced:model.forced,poolComplete,exact:!interrupted,nodes,attempts,elapsedMs:performance.now()-start};
 }
 // Typed occupancy arrays and incremental counts avoid BigInt work in rollouts.
@@ -187,7 +190,7 @@ export function randomFleet(config,options={}) {
   for(let attempt=0;attempt<(options.maxAttempts??200000);attempt++){
     if(performance.now()-start>(options.timeMs??800))break;
     let forbidden=0n;const chosen=[];let valid=true;
-    for(const list of lists){const p=list[Math.floor(rng()*list.length)];if(!p||p.mask&forbidden){valid=false;break;}chosen.push(p.cells);forbidden|=config.noTouch?p.halo:p.mask;}
+    for(const list of lists){const p=list[Math.floor(rng()*list.length)];if(!p||p.mask&forbidden){valid=false;break;}chosen.push([...p.cells]);forbidden|=config.noTouch?p.halo:p.mask;}
     if(valid)return chosen;
   }
   throw Error('Could not generate a uniform practice fleet in the time limit. Reduce fleet density or allow ships to touch.');
@@ -199,13 +202,14 @@ function singletonInference(config,model,rng,start){
   const required=model.board.flatMap((v,i)=>v===2?[i]:[]),available=model.ships[0].list.map(p=>p.cells[0]).filter(i=>model.board[i]===0),k=model.ships.length-required.length;
   if(k<0||k>available.length)throw Error('No valid fleet exists for these observations. Undo a mark or check the fleet.');
   const probabilities=Array(config.size**2).fill(0);required.forEach(i=>probabilities[i]=1);available.forEach(i=>probabilities[i]=k/available.length);
-  let combinations=1;for(let j=1;j<=k;j++)combinations=combinations*(available.length-j+1)/j;
-  combinations=Math.round(combinations);let multiplicity=1;for(let j=2;j<=model.ships.length;j++)multiplicity*=j;
+  let combinationCount=1n;for(let j=1;j<=k;j++)combinationCount=combinationCount*BigInt(available.length-j+1)/BigInt(j);
+  const combinations=Number(combinationCount);let multiplicity=1n;for(let j=2;j<=model.ships.length;j++)multiplicity*=BigInt(j);
+  const exactCount=(combinationCount*multiplicity).toString();
   const pool=[];let requiredMask=required.reduce((m,i)=>m|bit(i),0n);
   if(combinations<=4000){function visit(at,left,mask){if(!left){pool.push({mask,logWeight:0});return;}for(let j=at;j<=available.length-left;j++)visit(j+1,left-1,mask|bit(available[j]));}visit(0,k,requiredMask);}
   else for(let n=0;n<2000;n++){const cells=[...available];let mask=requiredMask;for(let j=0;j<k;j++){const index=j+Math.floor(rng()*(cells.length-j));[cells[j],cells[index]]=[cells[index],cells[j]];mask|=bit(cells[j]);}pool.push({mask,logWeight:0});}
   const best=k?available:[],shots=k*(available.length+1)/(k+1);
-  return {probabilities,count:combinations*multiplicity,ess:combinations*multiplicity,pool,poolComplete:combinations<=4000,best,exact:true,analytic:true,nodes:0,attempts:0,elapsedMs:performance.now()-start,
+  return {probabilities,count:Number(exactCount),exactCount,ess:null,pool,poolComplete:combinations<=4000,best,exact:true,analytic:true,nodes:0,attempts:0,elapsedMs:performance.now()-start,
     analyticPlan:best.length?{cell:best[0],scores:best.map(cell=>({cell,shots})),exact:true,analytic:true,elapsedMs:0}:null};
 }
 
