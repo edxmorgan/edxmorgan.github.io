@@ -7,7 +7,7 @@ self.onmessage=({data})=>{
     self.postMessage({type:'probabilities',id:data.id,result:{...result,pool:undefined}});
     let plan=null;
     if(data.planning){
-      plan=exactEndgame(data.config,result,{timeMs:Math.max(1,Math.min(160,(budget-(performance.now()-start))*.35))});
+      plan=result.forced?.length?{cell:result.forced[0],forced:true,scores:[]}:exactEndgame(data.config,result,{timeMs:Math.max(1,Math.min(160,(budget-(performance.now()-start))*.35))});
       if(!plan)plan=recommend(data.config,result,{timeMs:Math.max(1,budget-(performance.now()-start))});
     }
     self.postMessage({type:'complete',id:data.id,plan});

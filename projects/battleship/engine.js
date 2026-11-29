@@ -31,11 +31,17 @@ export function prepare(config) {
     fixed|=p.mask; blocked|=p.halo;remaining.splice(at,1);
   }
   if(board.some((v,i)=>v===3&&!(fixed&bit(i))))throw Error('Every sunk square must belong to a confirmed ship.');
-  const ships=remaining.map(length=>({length,list:placements(size,length).filter(p=>!(p.mask & (misses|(noTouch?blocked:fixed)))&&(!noTouch||!(p.halo&hits&~p.mask)))})).sort((a,b)=>a.list.length-b.list.length);
+  const ships=remaining.map(length=>({length,list:placements(size,length).filter(p=>!(p.mask & (misses|(noTouch?blocked:fixed)))&&(p.mask&~hits)!==0n&&(!noTouch||!(p.halo&hits&~p.mask)))})).sort((a,b)=>a.list.length-b.list.length);
   if(ships.some(s=>!s.list.length))throw Error('No ship configuration matches this board. Check misses, sunk ships, and fleet settings.');
+  if(hits&&ships.length&&ships.every(s=>s.length===1))throw Error('Only length-one ships remain. Each hit sinks one: mark those squares with Hit & sunk.');
   const unions=Array(ships.length+1).fill(0n);
   for(let i=ships.length-1;i>=0;i--)unions[i]=unions[i+1]|ships[i].list.reduce((a,p)=>a|p.mask,0n);
-  return {size,board,ships,hits,fixed,noTouch,unions};
+  let forcedMask=0n;
+  for(let i=0;i<board.length;i++)if(board[i]===2){let common=null;const b=bit(i);for(const ship of ships)for(const p of ship.list)if(p.mask&b)common=common===null?p.mask:common&p.mask;
+    if(common===null)throw Error('No valid fleet can cover every hit. Check Hit versus Hit & sunk.');forcedMask|=common;
+  }
+  const forced=board.flatMap((v,i)=>v===0&&(forcedMask&bit(i))?[i]:[]);
+  return {size,board,ships,hits,fixed,noTouch,unions,forced};
 }
 function accumulator(size,rng,limit=4000) {
   let maxLog=-Infinity,sum=0,sum2=0,count=0;const locations=new Map(),pool=[];
@@ -98,11 +104,12 @@ export function infer(config,options={}) {
   const result=acc.result();
   result.probabilities=result.probabilities.map((p,i)=>config.board[i]===2?1:Math.max(0,Math.min(1,p)));
   if(!result.count){if(!interrupted)throw Error('No valid fleet exists for these observations. Undo a mark or check the fleet.');throw Error('No valid samples found in this time budget. Try a longer calculation or check your marks. This does not prove the board is impossible.');}
+  for(const i of model.forced)result.probabilities[i]=1;
   let max=0;result.probabilities.forEach((p,i)=>{if(config.board[i]===0)max=Math.max(max,p);});
   const best=result.probabilities.flatMap((p,i)=>config.board[i]===0&&p>0&&Math.abs(p-max)<1e-12?[i]:[]);
   const poolComplete=!interrupted&&result.count<=result.pool.length;
   if(!interrupted){result.count*=multiplicity;result.ess=result.count;}
-  return {...result,best,poolComplete,exact:!interrupted,nodes,attempts,elapsedMs:performance.now()-start};
+  return {...result,best,forced:model.forced,poolComplete,exact:!interrupted,nodes,attempts,elapsedMs:performance.now()-start};
 }
 // Typed occupancy arrays and incremental counts avoid BigInt work in rollouts.
 // Common random trials compare all candidates against the same hidden fleet.
