@@ -208,3 +208,16 @@ function singletonInference(config,model,rng,start){
   return {probabilities,count:combinations*multiplicity,ess:combinations*multiplicity,pool,poolComplete:combinations<=4000,best,exact:true,analytic:true,nodes:0,attempts:0,elapsedMs:performance.now()-start,
     analyticPlan:best.length?{cell:best[0],scores:best.map(cell=>({cell,shots})),exact:true,analytic:true,elapsedMs:0}:null};
 }
+
+// Final-hit entry: complete a sunk footprint from previously recorded hits.
+// Return every locally valid interpretation; never silently choose an ambiguous one.
+export function sunkOptions(config,cell){
+  if(!Number.isInteger(cell)||cell<0||cell>=config.board.length||![0,2].includes(config.board[cell]))return [];
+  const remaining=[...config.fleet];for(const ship of config.sunk??[]){const at=remaining.indexOf(ship.length);if(at>=0)remaining.splice(at,1);}
+  const options=[];
+  for(const length of [...new Set(remaining)].sort((a,b)=>b-a))for(const p of placements(config.size,length)){
+    if(!p.cells.includes(cell)||p.cells.some(i=>i!==cell&&config.board[i]!==2))continue;
+    const next={...config,board:[...config.board],sunk:[...(config.sunk??[]),[...p.cells]]};p.cells.forEach(i=>next.board[i]=3);
+    try{prepare(next);options.push({length,cells:[...p.cells]});}catch{/* Incompatible partial footprints are not offered. */}
+  }return options;
+}

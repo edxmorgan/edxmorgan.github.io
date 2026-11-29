@@ -1,4 +1,4 @@
-import {placements,prepare,bit,randomFleet} from './engine.js';
+import {placements,prepare,bit,randomFleet,sunkOptions} from './engine.js';
 const $=id=>document.getElementById(id),coord=i=>String.fromCharCode(65+Math.floor(i/state.size))+(i%state.size+1);
 let state={size:10,fleet:[4,3,3,2,2,2,1,1,1,1],noTouch:false,board:Array(100).fill(0),sunk:[],practice:false,hidden:null},started=false,tool='menu',selected=[],history=[],result=null,plan=null,worker=null,job=0,timer=null,busy=false;
 const defaultRows=[{length:4,count:1},{length:3,count:2},{length:2,count:3},{length:1,count:4}];let rows=defaultRows.map(x=>({...x}));
@@ -77,8 +77,8 @@ function resumeSession(){render();if(!result&&$('auto').checked)calculate();else
 $('close-setup').onclick=()=>{$('setup').close();resumeSession();};$('setup').addEventListener('cancel',e=>{if(!started)e.preventDefault();else setTimeout(resumeSession,0);});
 $('new-game').onclick=()=>openSetup(true);$('edit-fleet').onclick=()=>openSetup();$('add-type').onclick=()=>{rows.push({length:2,count:1});editor();};$('size').onchange=editor;
 $('tools').onclick=e=>{const b=e.target.closest('[data-tool]');if(!b)return;tool=b.dataset.tool;selected=[];document.querySelectorAll('[data-tool]').forEach(el=>el.classList.toggle('active',el===b));render();};
-$('confirm-sunk').onclick=()=>{try{if(!selected.length)throw Error('Select every square of the sunk ship first.');const next=structuredClone(state);selected.forEach(i=>next.board[i]=3);next.sunk.push([...selected]);prepare(next);snapshot();state=next;changed();}catch(error){status(error.message,'error');}};
-$('cancel-sunk').onclick=()=>{selected=[];tool='menu';render();};$('undo').onclick=()=>{if(!history.length)return;state=JSON.parse(history.pop());changed();};$('calculate').onclick=calculate;$('percentages').onchange=render;$('planning').onchange=()=>{if(started)calculate();};$('budget').onchange=()=>{if(started&&$('auto').checked)calculate();};$('auto').onchange=()=>{if($('auto').checked&&started&&!result)calculate();};
+$('confirm-sunk').onclick=()=>{try{if(!selected.length)throw Error('Select every square of the sunk ship first.');confirmSunk(selected);}catch(error){status('The selected footprint is incomplete or conflicts with other hits. Select the whole ship, including its earlier hits, then confirm.','error');}};
+$('cancel-sunk').onclick=()=>{selected=[];tool='menu';render();status('Sunk-ship selection cancelled. Click the final hit and choose Hit & sunk to detect the full ship.');};$('undo').onclick=()=>{if(!history.length)return;state=JSON.parse(history.pop());changed();};$('calculate').onclick=calculate;$('percentages').onchange=render;$('planning').onchange=()=>{if(started)calculate();};$('budget').onchange=()=>{if(started&&$('auto').checked)calculate();};$('auto').onchange=()=>{if($('auto').checked&&started&&!result)calculate();};
 try{const saved=JSON.parse(localStorage.getItem('fleet-signal-v1'));if(saved){prepare(saved);if(saved.practice){if(!Array.isArray(saved.hidden)||saved.hidden.length!==saved.fleet.length)throw Error('Invalid practice save');const witness={...saved,board:Array(saved.size**2).fill(3),sunk:saved.hidden};const mask=saved.hidden.flat().reduce((m,i)=>m|bit(i),0n);witness.board=witness.board.map((_,i)=>mask&bit(i)?3:0);prepare(witness);}state=saved;started=true;}}catch{/* Invalid or unavailable storage starts a fresh session. */}
 render();if(started)calculate();else openSetup();
 
@@ -87,16 +87,26 @@ let activeSquare=null;
 function chooseSquare(i){
   if(state.practice||tool==='sunk'){mark(i);return;}
   activeSquare=i;
-  $('square-coordinate').textContent=coord(i);
+  $('square-coordinate').textContent=coord(i);$('square-choices').hidden=false;$('sunk-options').hidden=true;$('manual-sunk').hidden=true;
   $('square-help').textContent=state.board[i]===3?'This square belongs to a confirmed sunk ship. Restore the ship through Fleet & options to edit it.':'Choose Hit if the ship is still afloat; Hit & sunk for its final square.';
   document.querySelectorAll('[data-outcome]').forEach(b=>b.disabled=state.board[i]===3);
   $('square-dialog').showModal();
 }
+function confirmSunk(cells){
+  const next=structuredClone(state);cells.forEach(i=>next.board[i]=3);next.sunk.push([...cells]);prepare(next);snapshot();state=next;changed();
+}
+function offerSunk(){
+  const options=sunkOptions(state,activeSquare);
+  if(options.length===1){try{confirmSunk(options[0].cells);$('square-dialog').close();}catch(error){$('square-help').textContent=error.message;}return;}
+  $('square-choices').hidden=true;$('sunk-options').hidden=false;$('manual-sunk').hidden=false;$('sunk-options').replaceChildren();
+  $('square-help').textContent=options.length?'Which ship sank? Choose its length and squares.':'Record the earlier hits first, or select the complete ship manually.';
+  for(const option of options){const button=document.createElement('button');button.textContent=`Length ${option.length}: ${option.cells.map(coord).join(', ')}`;button.onclick=()=>{try{confirmSunk(option.cells);$('square-dialog').close();}catch(error){$('square-help').textContent=error.message;}};$('sunk-options').append(button);}
+}
 document.querySelectorAll('[data-outcome]').forEach(b=>b.onclick=()=>{
-  const i=activeSquare;tool=b.dataset.outcome;$('square-dialog').close();
-  if(tool==='sunk'){selected=[i];render();status('Select the other squares of this sunk ship, then confirm.');}
-  else mark(i);
+  if(b.dataset.outcome==='sunk'){offerSunk();return;}
+  tool=b.dataset.outcome;$('square-dialog').close();mark(activeSquare);
 });
+$('manual-sunk').onclick=()=>{tool='sunk';selected=[activeSquare];$('square-dialog').close();render();status('Select every square of the sunk ship, including previous hits, then confirm.');};
 $('square-cancel').onclick=()=>$('square-dialog').close();
 $('clear-board').onclick=()=>$('clear-dialog').showModal();
 $('cancel-clear').onclick=()=>$('clear-dialog').close();
