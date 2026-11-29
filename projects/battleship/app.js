@@ -1,4 +1,19 @@
 import {placements,prepare,bit,randomFleet,sunkOptions} from './engine.js';
+const titles=[
+  'Operation: Sink Deeja',
+  'How to Sink a Deeja',
+  'Deeja Didn’t Stand a Chance',
+  'Deeja’s Fleet Retirement Plan',
+  'Sorry, Deeja. It’s Just Probability.',
+  'Beat Deeja at Battleship: An Unfair Advantage',
+  'Deeja vs. Math',
+  'Deeja’s Sinking Feeling',
+  'Unsinkable? Tell That to Deeja.',
+  'Deeja, We Need to Talk About Your Fleet.'
+];
+const pageTitle=titles[Math.floor(Math.random()*titles.length)];
+document.querySelector('header h1').textContent=pageTitle;
+document.title=pageTitle;
 const $=id=>document.getElementById(id),coord=i=>String.fromCharCode(65+Math.floor(i/state.size))+(i%state.size+1);
 let state={size:10,fleet:[4,3,3,2,2,2,1,1,1,1],noTouch:false,board:Array(100).fill(0),sunk:[],practice:false,hidden:null},started=false,tool='menu',selected=[],history=[],result=null,plan=null,worker=null,job=0,timer=null,busy=false;
 const defaultRows=[{length:4,count:1},{length:3,count:2},{length:2,count:3},{length:1,count:4}];let rows=defaultRows.map(x=>({...x}));
