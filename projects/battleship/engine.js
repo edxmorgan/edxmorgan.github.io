@@ -120,7 +120,7 @@ export function recommend(config,result,options={}) {
   const maxLog=Math.max(...pool.map(p=>p.logWeight)),weights=pool.map(p=>Math.exp(p.logWeight-maxLog)),total=weights.reduce((a,b)=>a+b,0);
   const panel=[],panelSize=Math.min(options.panelSize??800,pool.length),offset=rng()*total/panelSize;let j=0,cumulative=weights[0];
   const unknown=config.board.flatMap((v,i)=>v===0?[i]:[]),n=unknown.length;
-  for(let k=0;k<panelSize;k++){const target=offset+k*total/panelSize;while(cumulative<target&&j<pool.length-1)cumulative+=weights[++j];const mask=pool[j].mask,cells=[];for(let a=0;a<n;a++)if(mask&bit(unknown[a]))cells.push(a);panel.push(cells);}
+  for(let k=0;k<panelSize;k++){const target=offset+k*total/panelSize;while(cumulative<=target&&j<pool.length-1)cumulative+=weights[++j];const mask=pool[j].mask,cells=[];for(let a=0;a<n;a++)if(mask&bit(unknown[a]))cells.push(a);panel.push(cells);}
   const occupancy=new Uint8Array(panelSize*n),initial=new Int32Array(n);
   panel.forEach((cells,k)=>cells.forEach(a=>{occupancy[k*n+a]=1;initial[a]++;}));
   if(!panel.some(c=>c.length))return null;
