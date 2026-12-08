@@ -2,7 +2,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { createClient, compare, nativeConfig, operationId } = require("./api.js");
 const native = async () => ({ docId: "111", dtsg: "test-dtsg", lsd: "test-lsd" });
-function setup(responses) {
+function setup(responses, options = {}) {
   const calls = [];
   let cookieValue = "ds_user_id=100; csrftoken=test-only";
   const client = createClient({
@@ -15,7 +15,8 @@ function setup(responses) {
       const response = responses.shift();
       if (!response) throw new Error("Unexpected request");
       return { status: response.http || 200, ok: !response.http, json: async () => response };
-    }
+    },
+    ...options
   });
   return { client, calls, setCookie: value => { cookieValue = value; } };
 }
@@ -49,8 +50,9 @@ test("identifies self, paginates completely, and compares numeric IDs", async ()
   const following = await client.connections("following");
   assert.deepEqual(compare(followers, following), [{ id: "3", username: "nonmutual", fullName: "", photoUrl: "" }]);
   assert.match(calls[2].url, /max_id=page2/);
-  assert.equal(new URL(calls[1].url).searchParams.get("count"), "50");
-  assert.equal(new URL(calls[3].url).searchParams.get("count"), "100");
+  assert.equal(new URL(calls[1].url).searchParams.get("count"), "25");
+  assert.equal(new URL(calls[3].url).searchParams.get("count"), "200");
+  assert.equal(new URL(calls[3].url).searchParams.get("order"), "date_followed_latest");
   assert(calls.every(call => call.method === "GET" && call.credentials === "include"));
 });
 test("rejects truncated lists and repeated cursors", async () => {
@@ -244,4 +246,54 @@ test("photo rate limits stop further requests without retries", async () => {
   await assert.rejects(client.profile({ id: "1", username: "friend" }), /restricted/);
   await assert.rejects(client.profile({ id: "1", username: "friend" }), /Requests stopped/);
   assert.equal(calls.length, 2);
+});
+test("stops followers once every followed ID is confirmed without marking the list complete", async () => {
+  const { client, calls } = setup([{ status: "ok", users: [{ pk: "1", username: "friend" }], next_max_id: "more" }]);
+  client.bindAccount("100");
+  let checkpoint;
+  const followers = await client.connections("followers", undefined, undefined, {
+    requiredIds: new Set(["1"]), onCheckpoint: value => { checkpoint = value; }
+  });
+  assert.equal(followers.size, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(checkpoint.done, false);
+  await client.connections("followers", undefined, undefined, { checkpoint, requiredIds: new Set(["1"]) });
+  assert.equal(calls.length, 1);
+});
+test("reads remaining follower pages when any followed ID is unconfirmed", async () => {
+  const { client, calls } = setup([
+    { status: "ok", users: [{ pk: "1", username: "friend" }], next_max_id: "more" },
+    { status: "ok", users: [] }
+  ]);
+  client.bindAccount("100");
+  const followers = await client.connections("followers", undefined, undefined, { requiredIds: new Set(["1", "2"]) });
+  assert.equal(calls.length, 2);
+  assert.equal(compare(followers, new Map([["2", { id: "2", username: "other" }]])).length, 1);
+});
+test("restarts an old ranked following cursor before using stable ordering", async () => {
+  const { client, calls } = setup([{ status: "ok", users: [] }]);
+  client.bindAccount("100");
+  await client.connections("following", undefined, undefined, { checkpoint: { users: [], cursor: "old", seen: ["old"], done: false } });
+  assert.equal(new URL(calls[0].url).searchParams.has("max_id"), false);
+});
+test("persistent request guard runs before native metadata or any network write", async () => {
+  let metadata = 0;
+  const { client, calls } = setup([], {
+    beforeRequest: async () => { throw new Error("Persisted cooldown"); },
+    native: async () => { metadata++; return native(); }
+  });
+  client.bindAccount("100");
+  await assert.rejects(client.unfollow({ id: "1" }), /Persisted cooldown/);
+  await assert.rejects(client.profile({ id: "1", username: "friend" }), /Persisted cooldown/);
+  assert.equal(metadata, 0);
+  assert.equal(calls.length, 0);
+});
+test("reports restrictions to durable storage before returning an error", async () => {
+  const restrictions = [];
+  const { client, calls } = setup([{ http: 429 }], { onRestriction: async value => { restrictions.push(value); } });
+  client.bindAccount("100");
+  await assert.rejects(client.connections("following"), /restricted/);
+  assert.equal(restrictions[0].status, 429);
+  await assert.rejects(client.unfollow({ id: "1" }), /Requests stopped/);
+  assert.equal(calls.length, 1);
 });

@@ -29,7 +29,7 @@
   panel.setAttribute("aria-label", "Followback");
   const header = make("header", "", panel);
   make("h1", "Followback", header);
-  make("small", "1.3.3", header);
+  make("small", "1.4.0", header);
   const close = make("button", "Close", header);
   const controls = make("div", "", panel);
   controls.className = "controls";
@@ -42,6 +42,11 @@
   status.className = "message";
   status.setAttribute("role", "status");
   status.setAttribute("aria-live", "polite");
+  const safety = make("p", "", panel);
+  safety.className = "message";
+  safety.setAttribute("role", "status");
+  const verified = make("button", "I completed Instagram's check", panel);
+  verified.hidden = true;
   const freshness = make("p", "", panel);
   freshness.className = "muted";
   const results = make("div", "", panel);
@@ -96,15 +101,46 @@
   let view = "review", listPage = 0;
   const newClient = () => Session.createClient({
     fetcher: fetch.bind(globalThis), cookie: () => document.cookie,
-    native: user => Session.nativeConfig(document, fetch.bind(globalThis),
+    beforeRequest: ensureAllowed, onRestriction: pauseRequests,
+    native: user => Session.nativeConfig(document, async (url, options) => {
+      await ensureAllowed();
+      const response = await fetch(url, options);
+      if ([401, 403, 429].includes(response.status)) await pauseRequests({ status: response.status, retryAfter: response.headers.get("retry-after") });
+      return response;
+    },
       performance.getEntriesByType("resource").map(resource => resource.name), user.username),
     claim: () => { try { return sessionStorage.getItem("www-claim-v2") || ""; } catch (_) { return ""; } }
   });
   let client = newClient(), record = null, controller = null, busy = true;
   let current = null, operation = null, photoPending = null, cooldownUntil = 0;
-  let listPhotoTimer = null, photosPaused = false;
-  const attemptedPhotos = new Set(), photoErrors = new Map(), sessionRemoved = new Set();
+  let restriction = null, safetyTimer = null;
+  const photoErrors = new Map(), sessionRemoved = new Set();
   const accountId = client.sessionAccountId();
+  function paused() { return !!restriction && (restriction.until > Date.now() || restriction.needsVerification); }
+  function pauseMessage() {
+    return restriction?.until > Date.now()
+      ? "Requests paused until " + new Date(restriction.until).toLocaleString() + ". Cached results and Keep remain available."
+      : "Requests paused. Complete Instagram's login or security check. Cached results and Keep remain available.";
+  }
+  async function ensureAllowed() {
+    checkAccount();
+    if (!host.isConnected) throw new DOMException("Panel closed.", "AbortError");
+    restriction = await store.restriction(accountId);
+    if (paused()) {
+      render();
+      const error = new Error(pauseMessage());
+      error.code = "FOLLOWBACK_PAUSED";
+      throw error;
+    }
+  }
+  async function pauseRequests({ status: code, retryAfter }) {
+    const seconds = Number(retryAfter);
+    const headerTime = retryAfter ? (Number.isFinite(seconds) ? Date.now() + Math.max(0, seconds) * 1000 : Date.parse(retryAfter)) : 0;
+    restriction = { until: code === 429 ? Math.max(Date.now() + 3600000, headerTime || 0) : Date.now(), needsVerification: code !== 429 };
+    await store.restrict(accountId, restriction);
+    restriction = await store.restriction(accountId);
+    render();
+  }
   function checkAccount() {
     if (!accountId || client.sessionAccountId() !== accountId) throw new Error("Instagram account changed or logged out. Close and reopen Followback.");
   }
@@ -125,8 +161,16 @@
     setTimeout(() => { if (host.isConnected) render(); }, 660);
   }
   function render() {
+    if (restriction && !paused()) { restriction = null; client = newClient(); }
     scan.disabled = resume.disabled = clear.disabled = busy || !record || !!photoPending;
-    stop.disabled = !busy || !controller;
+    scan.disabled ||= paused(); resume.disabled ||= paused();
+    safety.textContent = paused() ? pauseMessage() : "";
+    safety.hidden = !paused();
+    verified.hidden = !restriction?.needsVerification;
+    verified.disabled = busy || !!photoPending || restriction?.until > Date.now();
+    clearTimeout(safetyTimer);
+    if (restriction?.until > Date.now()) safetyTimer = setTimeout(() => { if (host.isConnected) render(); }, Math.min(2147483647, restriction.until - Date.now() + 50));
+    stop.disabled = (!busy && !photoPending) || !controller;
     scan.textContent = record?.snapshot || record?.pending ? "Refresh from start" : "Scan my account";
     resume.hidden = !store.resumable(record?.pending);
     results.hidden = !record?.snapshot;
@@ -140,7 +184,7 @@
     const remaining = snapshot.users.filter(user => !removed.has(user.id) && !kept.has(user.id)).length;
     count.textContent = remaining + " remaining · " + kept.size + " kept · " + removed.size + " unfollowed";
     freshness.textContent = "Scan: " + new Date(snapshot.completedAt).toLocaleString() + ". Saved in this browser.";
-    reviewMode.disabled = listMode.disabled = busy;
+    reviewMode.disabled = listMode.disabled = busy || !!photoPending;
     reviewMode.setAttribute("aria-pressed", String(view === "review"));
     listMode.setAttribute("aria-pressed", String(view === "list"));
     review.hidden = view !== "review" || !current;
@@ -162,7 +206,7 @@
         const avatar = make("span", user.username.charAt(0).toUpperCase(), row);
         avatar.style.cssText = "width:36px;height:36px;flex-shrink:0;display:grid;place-items:center;background:#f5f5f5;border-radius:3px;font-size:13px;color:#666;overflow:hidden";
         avatar.setAttribute("aria-label", "Profile picture of @" + user.username);
-        if (url) {
+        if (url && !photoErrors.has(user.id)) {
           avatar.textContent = "";
           const thumbnail = make("img", "", avatar);
           thumbnail.src = url; thumbnail.alt = ""; thumbnail.referrerPolicy = "no-referrer";
@@ -181,7 +225,17 @@
         const pending = busy && operation?.id === user.id && operation.pending;
         const action = make("button", removed.has(user.id) ? "Unfollowed" : pending ? "Unfollowing..." : "Unfollow", row);
         action.disabled = busy || !!photoPending || removed.has(user.id) || Date.now() < cooldownUntil;
+        action.disabled ||= paused();
         action.addEventListener("click", () => decide("unfollow", user));
+        if (!url || photoErrors.has(user.id)) {
+          const reload = make("button", "Load photo", row);
+          reload.disabled = busy || !!photoPending || paused();
+          reload.addEventListener("click", () => loadPhoto(user));
+          if (photoErrors.has(user.id)) {
+            const note = make("span", photoErrors.get(user.id), row);
+            note.className = "message";
+          }
+        }
         if (operation?.id === user.id) {
           const note = make("span", operation.message, row);
           note.className = "message"; note.setAttribute("role", operation.error ? "alert" : "status");
@@ -191,13 +245,6 @@
       pageLabel.textContent = (listPage + 1) + " / " + pages;
       previous.disabled = listPage === 0;
       next.disabled = listPage + 1 >= pages;
-      clearTimeout(listPhotoTimer);
-      const missing = visible.find(user => (!Session.photoUrl(user.photoUrl) || photoErrors.has(user.id)) && !attemptedPhotos.has(user.id));
-      if (missing && !busy && !photoPending && !photosPaused) {
-        listPhotoTimer = setTimeout(() => {
-          if (host.isConnected && view === "list") loadPhoto(missing);
-        }, 250);
-      }
       return;
     }
     if (!current) return;
@@ -227,25 +274,25 @@
     }
     const isLoading = photoPending === user.id;
     keep.disabled = unfollow.disabled = busy || !!photoPending || Date.now() < cooldownUntil;
+    unfollow.disabled ||= paused();
     unfollow.textContent = busy && operation?.id === user.id && operation.pending ? "Unfollowing..." : "Unfollow";
     message.textContent = operation?.id === user.id ? operation.message : isLoading ? "Loading profile..." : photoErrors.get(user.id) || "";
     message.setAttribute("role", operation?.id === user.id && operation.error ? "alert" : "status");
     photoRetry.hidden = !!url && !photoErrors.has(user.id);
-    photoRetry.disabled = busy || !!photoPending;
-    if (!url && !attemptedPhotos.has(user.id) && !busy && !photoPending) queueMicrotask(() => loadPhoto(user));
+    photoRetry.disabled = busy || !!photoPending || paused();
   }
   async function loadPhoto(user) {
-    if (busy || photoPending || !host.isConnected || (view === "review" && current?.id !== user.id)) return;
+    if (busy || photoPending || paused() || !host.isConnected || (view === "review" && current?.id !== user.id)) return;
     photoPending = user.id;
-    attemptedPhotos.add(user.id);
+    controller = new AbortController();
     photoErrors.delete(user.id);
     if (image.dataset.account === user.id) image.removeAttribute("src");
     render();
     try {
-      client.bindAccount(accountId);
-      const details = await client.profile(user);
-      if (!details.photoUrl) throw new Error("No profile picture is available. Open the profile to check.");
       await locked(async () => {
+        client.bindAccount(accountId);
+        const details = await client.profile(user, controller.signal);
+        if (!details.photoUrl) throw new Error("No profile picture is available. Open the profile to check.");
         record = await store.load(accountId);
         const saved = record.snapshot?.users.find(item => item.id === user.id);
         if (saved) {
@@ -257,14 +304,13 @@
     } catch (error) {
       photoErrors.set(user.id, error.message);
       if (/restricted|Requests stopped|login|account changed|logged out|HTTP|fetch|network/i.test(error.message)) {
-        photosPaused = true;
         status.textContent = error.message;
       }
     }
-    finally { photoPending = null; if (host.isConnected) render(); }
+    finally { photoPending = null; controller = null; if (host.isConnected) render(); }
   }
   async function decide(kind, selected = current) {
-    if (busy || photoPending || !selected || Date.now() < cooldownUntil) return;
+    if (busy || photoPending || !selected || Date.now() < cooldownUntil || (kind === "unfollow" && paused())) return;
     const user = selected, fromReview = view === "review";
     busy = true;
     operation = { id: user.id, pending: true, message: kind === "keep" ? "Saving..." : "Preparing Instagram's native unfollow request..." };
@@ -303,7 +349,7 @@
     } finally { settle(); }
   }
   async function run(shouldResume) {
-    if (busy || photoPending) return;
+    if (busy || photoPending || paused()) return;
     busy = true;
     operation = null;
     controller = new AbortController();
@@ -322,28 +368,28 @@
         const pending = record.pending;
         const progress = (kind, size) => { status.textContent = "Reading " + kind + ": " + size + " accounts. Progress saved."; };
         status.textContent = shouldResume ? "Resuming saved scan..." : "Starting a fresh scan...";
-        const read = kind => client.connections(kind, controller.signal, progress, {
+        const read = (kind, requiredIds) => client.connections(kind, controller.signal, progress, {
           checkpoint: pending[kind],
+          requiredIds,
           onCheckpoint: async checkpoint => { checkAccount(); pending[kind] = checkpoint; await store.save(record); }
         });
-        const followers = await read("followers");
         const following = await read("following");
+        const followers = following.size ? await read("followers", new Set(following.keys())) : new Map();
         if (controller.signal.aborted) throw new DOMException("Stopped.", "AbortError");
         record.snapshot = {
           users: Session.compare(followers, following), removedIds: [],
-          followersCount: followers.size, followingCount: following.size,
+          followersCount: pending.followers?.done ? followers.size : null, followingCount: following.size,
           startedAt: pending.startedAt, completedAt: Date.now()
         };
         Cache.prepareReview(record.snapshot);
         record.pending = null;
         await store.save(record);
-        attemptedPhotos.clear();
-        photosPaused = false;
-        status.textContent = (account.username ? "@" + account.username : "Your signed-in account") + " · " + followers.size + " followers · " + following.size + " following.";
+        photoErrors.clear();
+        status.textContent = (account.username ? "@" + account.username : "Your signed-in account") + " · Compared " + following.size + " followed accounts.";
       });
     } catch (error) {
       status.textContent = error.name === "AbortError" ? "Scan paused. Resume uses the last saved page." : error.message;
-      if (record?.pending) status.textContent += " Saved progress can be resumed for one hour.";
+      if (record?.pending) status.textContent += " Progress saved for 24 hours.";
     } finally { busy = false; controller = null; render(); }
   }
   scan.addEventListener("click", () => run(false));
@@ -352,7 +398,7 @@
   keep.addEventListener("click", () => decide("keep"));
   unfollow.addEventListener("click", () => decide("unfollow"));
   async function setView(value) {
-    if (busy) return;
+    if (busy || photoPending) return;
     busy = true; render();
     try {
       await locked(async () => {
@@ -398,13 +444,28 @@
     } catch (error) { status.textContent = error.message; }
     finally { busy = false; render(); }
   });
-  close.addEventListener("click", () => { controller?.abort(); clearTimeout(listPhotoTimer); host.remove(); });
+  verified.addEventListener("click", async () => {
+    if (busy || photoPending || restriction?.until > Date.now()) return;
+    busy = true; render();
+    try {
+      await locked(async () => {
+        const saved = await store.restriction(accountId);
+        if (saved?.until > Date.now()) { restriction = saved; return; }
+        await store.clearRestriction(accountId);
+        restriction = null; client = newClient();
+        status.textContent = "Ready. Resume when you choose.";
+      });
+    } catch (error) { status.textContent = error.message; }
+    finally { busy = false; render(); }
+  });
+  close.addEventListener("click", () => { controller?.abort(); clearTimeout(safetyTimer); host.remove(); });
   document.documentElement.append(host);
   render();
   (async () => {
     try {
       await locked(async () => {
         record = await store.load(accountId);
+        restriction = await store.restriction(accountId);
         view = record.view === "list" ? "list" : "review";
         if (record.snapshot) { Cache.prepareReview(record.snapshot); await store.save(record); }
       });

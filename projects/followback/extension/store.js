@@ -1,7 +1,7 @@
 (function (root) {
   "use strict";
   const CACHE_AGE = 24 * 60 * 60 * 1000;
-  const RESUME_AGE = 60 * 60 * 1000;
+  const RESUME_AGE = 24 * 60 * 60 * 1000;
   const PREFIX = "followback.v1.";
   function createStore(storage, now = Date.now) {
     const serialized = operation => root.navigator?.locks
@@ -40,6 +40,29 @@
         await serialized(() => storage.set({ [key(record.accountId)]: { ...record, version: 1 } }));
       },
       async clear(accountId) { await serialized(() => storage.remove(key(accountId))); },
+      async restriction(accountId) {
+        const name = "followback.safety." + key(accountId).slice(PREFIX.length);
+        return serialized(async () => {
+          const data = await storage.get(name);
+          const value = data[name];
+          return value && Number.isFinite(value.until) && (value.until > now() || value.needsVerification)
+            ? value : null;
+        });
+      },
+      async restrict(accountId, value) {
+        const name = "followback.safety." + key(accountId).slice(PREFIX.length);
+        await serialized(async () => {
+          const data = await storage.get(name);
+          const previous = data[name];
+          await storage.set({ [name]: {
+            until: Math.max(previous?.until || 0, value.until),
+            needsVerification: !!(previous?.needsVerification || value.needsVerification)
+          } });
+        });
+      },
+      async clearRestriction(accountId) {
+        await serialized(() => storage.remove("followback.safety." + key(accountId).slice(PREFIX.length)));
+      },
       resumable: pending => fresh(pending?.startedAt, RESUME_AGE)
     };
   }

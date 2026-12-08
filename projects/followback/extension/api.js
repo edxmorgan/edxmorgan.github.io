@@ -81,7 +81,10 @@
               const found = operationId(await response.text());
               if (found) docId = found;
             }
-          } catch (_) { continue; }
+          } catch (error) {
+            if (error.code === "FOLLOWBACK_PAUSED") throw error;
+            continue;
+          }
         }
       };
       await Promise.all([scan(), scan(), scan()]);
@@ -90,7 +93,7 @@
     operationIds.set(document, docId);
     return { docId, dtsg: modules.DTSGInitialData.token, lsd: modules.LSD.token, revision: modules.SiteData?.client_revision };
   }
-  function createClient({ fetcher, cookie, native, claim = () => "", pause = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+  function createClient({ fetcher, cookie, native, claim = () => "", beforeRequest = async () => {}, onRestriction = async () => {}, pause = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
     let account = null, blocked = false, lastRequest = 0;
     let updatedClaim = "";
     const webSession = root.crypto?.randomUUID?.().replace(/-/g, "").match(/.{6}/g)?.slice(0, 3).join(":");
@@ -104,11 +107,13 @@
     }
     async function request(path, { signal, method = "GET", body, graphql = false, extraHeaders = {} } = {}) {
       if (blocked) throw new Error("Requests stopped. Resolve the Instagram challenge or restriction before reloading this tab.");
+      await beforeRequest();
       if (signal?.aborted) throw new DOMException("Scan stopped.", "AbortError");
-      const wait = 1500 - (Date.now() - lastRequest);
+      const wait = 3000 - (Date.now() - lastRequest);
       if (wait > 0) await pause(wait);
       if (signal?.aborted) throw new DOMException("Scan stopped.", "AbortError");
       if (account) checkSession();
+      await beforeRequest();
       const headers = {
         "X-IG-App-ID": "936619743392459", "X-Requested-With": "XMLHttpRequest",
         "X-ASBD-ID": "359341", "X-IG-WWW-Claim": updatedClaim || claim() || "0"
@@ -129,6 +134,7 @@
       if (receivedClaim) updatedClaim = receivedClaim;
       if ([401, 403, 429].includes(response.status)) {
         blocked = true;
+        await onRestriction({ status: response.status, retryAfter: response.headers?.get("retry-after") });
         throw new Error("Instagram requires a login check or has restricted requests. Scan stopped; open Instagram to resolve it.");
       }
       if (!response.ok) throw new Error("Instagram returned HTTP " + response.status + ". No complete results are available.");
@@ -138,6 +144,8 @@
           ? JSON.parse((await response.text()).replace(/^\s*for\s*\(;;\);\s*/, ""))
           : await response.json();
       } catch (_) {
+        blocked = true;
+        await onRestriction({ status: 403 });
         throw new Error(method === "POST"
           ? "Instagram returned no confirmation for this unfollow. Open the profile to check before retrying."
           : "Instagram did not return account data. Open Instagram and check your login.");
@@ -145,6 +153,7 @@
       if ((!graphql && data.status !== "ok") || data.errors?.length ||
           data.challenge || data.checkpoint_url || data.require_login) {
         blocked = true;
+        await onRestriction({ status: data.require_login ? 401 : 403 });
         throw new Error("Instagram refused the request. Resolve any login or account check before trying again.");
       }
       if (account) checkSession();
@@ -173,15 +182,21 @@
       }
       account = { id: expectedId, username: null };
     }
-    async function connections(kind, signal, progress, { checkpoint, onCheckpoint } = {}) {
+    async function connections(kind, signal, progress, { checkpoint, onCheckpoint, requiredIds } = {}) {
       checkSession();
       if (!["followers", "following"].includes(kind)) throw new Error("Unsupported connection list.");
+      if (kind === "following" && checkpoint && !checkpoint.done && checkpoint.order !== "date_followed_latest") checkpoint = null;
       const users = new Map((checkpoint?.users || []).map(user => [user.id, user]));
       const seen = new Set(checkpoint?.seen || []);
+      // Early completion is safe only when every followed ID is positively matched.
+      const allMatched = () => kind === "followers" && requiredIds && [...requiredIds].every(value => users.has(value));
+      if (allMatched()) return users;
       if (checkpoint?.done) return users;
       let cursor = checkpoint?.cursor || "";
       for (let page = seen.size; page < 10000; page++) {
-        const params = new URLSearchParams({ count: kind === "following" ? "100" : "50" });
+        if (page > 0 && page % 8 === 0) await pause(15000);
+        const params = new URLSearchParams({ count: kind === "following" ? "200" : "25", search_surface: "follow_list_page" });
+        if (kind === "following") params.set("order", "date_followed_latest");
         if (cursor) params.set("max_id", cursor);
         const data = await request("friendships/" + account.id + "/" + kind + "/?" + params, { signal });
         if (data.should_limit_list_of_followers === true || data.should_limit_list_of_followings === true) {
@@ -205,15 +220,17 @@
         }
         if (next && seen.has(next)) throw new Error("Instagram repeated a page. No comparison was made.");
         if (next) seen.add(next);
-        await onCheckpoint?.({ users: [...users.values()], cursor: next, seen: [...seen], done: !next });
+        await onCheckpoint?.({ users: [...users.values()], cursor: next, seen: [...seen], done: !next, order: kind === "following" ? "date_followed_latest" : null });
         progress?.(kind, users.size);
-        if (!next) return users;
+        if (!next || allMatched()) return users;
         cursor = next;
       }
       throw new Error("Connection list exceeded the scan limit. No comparison was made.");
     }
     async function unfollow(user, signal) {
       checkSession();
+      await beforeRequest();
+      if (blocked) throw new Error("Requests stopped. Resolve the Instagram challenge or restriction before reloading this tab.");
       const targetId = id(user.id);
       if (!targetId || targetId === account.id) throw new Error("Invalid target account.");
       if (!native) throw new Error("Native Instagram unfollow support is unavailable. Reload the extension and Instagram.");

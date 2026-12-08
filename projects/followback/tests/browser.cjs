@@ -1,0 +1,161 @@
+// Run with Playwright installed: node projects/followback/tests/browser.cjs
+const { chromium } = require("playwright");
+const fs = require("node:fs");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+const root = path.resolve(__dirname, "../extension");
+const photo = fs.readFileSync(path.resolve(__dirname, "../../../images/edward-morgan.jpg"));
+const users = ["alice", "bob", "carol"].map((username, index) => ({ id: String(index + 1), username }));
+const key = "followback.v1.100", safetyKey = "followback.safety.100";
+async function fixture(browser, handler, seeded = true) {
+  const data = seeded ? { [key]: { version: 1, accountId: "100", view: "list", pending: null,
+    snapshot: { completedAt: Date.now(), startedAt: Date.now(), users, removedIds: [] } } } : {};
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await context.addCookies([{ name: "ds_user_id", value: "100", domain: "www.instagram.com", path: "/" }]);
+  await context.exposeFunction("cacheGet", () => structuredClone(data));
+  await context.exposeFunction("cacheSet", value => Object.assign(data, structuredClone(value)));
+  await context.exposeFunction("cacheRemove", name => { delete data[name]; });
+  await context.addInitScript(() => {
+    window.chrome = { storage: { local: { get: () => cacheGet(), set: value => cacheSet(value), remove: name => cacheRemove(name) } } };
+  });
+  const calls = [];
+  await context.route("**/*", async route => {
+    const request = route.request(), url = new URL(request.url());
+    assert.equal(request.method(), "GET", "No account-changing requests are allowed in these tests");
+    if (url.hostname === "scontent.cdninstagram.com") return route.fulfill({ contentType: "image/jpeg", body: photo });
+    if (url.pathname.startsWith("/api/")) {
+      calls.push(url);
+      const result = handler(url, calls);
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify(result.body), status: result.status || 200, headers: result.headers });
+    }
+    return route.fulfill({ contentType: "text/html", body: "<!doctype html><html><body></body></html>" });
+  });
+  const page = await context.newPage(), errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("dialog", () => { throw new Error("Unexpected popup"); });
+  await page.goto("https://www.instagram.com/");
+  const open = async () => {
+    for (const name of ["api.js", "store.js", "panel.js"]) await page.addScriptTag({ content: fs.readFileSync(path.join(root, name), "utf8") });
+    await page.locator("#followback-session-panel").getByRole("button", { name: "Clear cache", exact: true }).waitFor();
+    await page.waitForFunction(() => !document.querySelector("#followback-session-panel").shadowRoot.querySelectorAll("button")[0].disabled);
+  };
+  await open();
+  return { context, page, panel: page.locator("#followback-session-panel"), data, calls, open, errors };
+}
+(async () => {
+  const macChrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || (fs.existsSync(macChrome) ? macChrome : undefined) });
+  try {
+    const f = await fixture(browser, url => {
+      assert(url.pathname.includes("/following/"));
+      const user = users.find(value => value.username === url.searchParams.get("query"));
+      return { body: { status: "ok", users: [{ pk: user.id, username: user.username, profile_pic_url: "https://scontent.cdninstagram.com/photo.jpg" }] } };
+    });
+    await f.panel.getByRole("searchbox").waitFor();
+    await f.page.waitForTimeout(500);
+    assert.equal(f.calls.length, 0);
+    await f.panel.getByRole("button", { name: "Load photo", exact: true }).first().click();
+    await f.page.waitForFunction(() => {
+      const img = document.querySelector("#followback-session-panel").shadowRoot.querySelector(".accounts img");
+      return img?.complete && img.naturalWidth > 0;
+    });
+    assert.equal(f.calls.length, 1);
+    await f.panel.getByRole("button", { name: "Review", exact: true }).click();
+    await f.panel.locator(".review:visible").waitFor();
+    await f.panel.getByRole("button", { name: "Keep", exact: true }).click();
+    await f.panel.getByRole("status").filter({ hasText: "Kept @" }).waitFor();
+    assert.equal(f.calls.length, 1);
+    await f.panel.getByRole("button", { name: "Close", exact: true }).click();
+    await f.open();
+    await f.panel.locator(".review:visible").waitFor();
+    assert.equal(f.calls.length, 1);
+    await f.panel.getByRole("button", { name: "List", exact: true }).click();
+    await f.panel.getByRole("searchbox").waitFor();
+    await f.page.screenshot({ path: "/tmp/followback-minimal-requests-mobile.png" });
+    await f.page.setViewportSize({ width: 1100, height: 900 });
+    await f.page.waitForTimeout(150);
+    await f.page.screenshot({ path: "/tmp/followback-minimal-requests-desktop.png" });
+    assert.deepEqual(f.errors, []);
+    await f.context.close();
+
+    for (const status of [429, 403]) {
+      const r = await fixture(browser, () => ({ status, headers: status === 429 ? { "Retry-After": "7200" } : {}, body: {} }));
+      await r.panel.getByRole("searchbox").waitFor();
+      await r.panel.getByRole("button", { name: "Load photo", exact: true }).first().click();
+      await r.panel.getByRole("status").filter({ hasText: "Requests paused" }).waitFor();
+      assert.equal(r.calls.length, 1);
+      assert(r.data[safetyKey]);
+      if (status === 429) assert(r.data[safetyKey].until > Date.now() + 7100000);
+      await r.panel.getByRole("button", { name: "Review", exact: true }).click();
+      await r.panel.getByRole("button", { name: "Keep", exact: true }).click();
+      await r.panel.getByRole("status").filter({ hasText: "Kept @" }).waitFor();
+      assert(await r.panel.getByRole("button", { name: "Unfollow", exact: true }).isDisabled());
+      await r.panel.getByRole("button", { name: "Close", exact: true }).click();
+      await r.page.reload();
+      await r.open();
+      await r.panel.getByRole("status").filter({ hasText: "Requests paused" }).waitFor();
+      assert.equal(r.calls.length, 1);
+      await r.panel.getByRole("button", { name: "Clear cache", exact: true }).click();
+      await r.panel.getByRole("status").filter({ hasText: "cached results and saved scan are cleared" }).waitFor();
+      assert(r.data[safetyKey]);
+      assert(await r.panel.getByRole("button", { name: "Scan my account", exact: true }).isDisabled());
+      if (status === 403) {
+        await r.panel.getByRole("button", { name: "I completed Instagram's check", exact: true }).click();
+        await r.panel.getByRole("status").filter({ hasText: "Ready." }).waitFor();
+        assert.equal(r.data[safetyKey], undefined);
+      }
+      assert.equal(r.calls.length, 1);
+      assert.deepEqual(r.errors, []);
+      await r.context.close();
+    }
+
+    for (const empty of [false, true]) {
+      const s = await fixture(browser, url => {
+        if (url.pathname.includes("web_form_data")) return { body: { status: "ok", form_data: {} } };
+        if (url.pathname.includes("/following/")) return { body: { status: "ok", users: empty ? [] : users.map(user => ({ pk: user.id, username: user.username, profile_pic_url: "https://scontent.cdninstagram.com/" + user.id + ".jpg" })) } };
+        assert(url.pathname.includes("/followers/"));
+        return { body: { status: "ok", users: users.map(user => ({ pk: user.id, username: user.username })), next_max_id: "unneeded-page" } };
+      }, false);
+      await s.panel.getByRole("button", { name: "Scan my account", exact: true }).click();
+      await s.panel.getByRole("status").filter({ hasText: "Compared" }).waitFor();
+      assert.equal(s.calls.length, empty ? 2 : 3);
+      assert.equal(s.data[key].snapshot.users.length, 0);
+      assert.equal(s.data[key].snapshot.followersCount, null);
+      assert.equal(s.data[key].pending, null);
+      assert(s.calls[1].pathname.includes("/following/"));
+      assert.equal(s.calls[1].searchParams.get("order"), "date_followed_latest");
+      assert.deepEqual(s.errors, []);
+      await s.context.close();
+    }
+    let denied = false;
+    const resumed = await fixture(browser, url => {
+      if (url.pathname.includes("web_form_data")) return { body: { status: "ok", form_data: {} } };
+      if (url.pathname.includes("/following/")) {
+        if (!url.searchParams.has("max_id")) return { body: { status: "ok", users: [{ pk: "1", username: "alice" }], next_max_id: "second" } };
+        assert.equal(url.searchParams.get("max_id"), "second");
+        if (!denied) { denied = true; return { status: 429, body: {} }; }
+        return { body: { status: "ok", users: [{ pk: "2", username: "bob" }] } };
+      }
+      return { body: { status: "ok", users: [{ pk: "1", username: "alice" }, { pk: "2", username: "bob" }] } };
+    }, false);
+    await resumed.panel.getByRole("button", { name: "Scan my account", exact: true }).click();
+    await resumed.panel.getByRole("status").filter({ hasText: "Requests paused" }).waitFor();
+    assert.equal(resumed.data[key].pending.following.cursor, "second");
+    await resumed.panel.getByRole("button", { name: "Close", exact: true }).click();
+    await resumed.page.reload();
+    await resumed.open();
+    await resumed.panel.getByRole("status").filter({ hasText: "Requests paused" }).waitFor();
+    const beforeResume = resumed.calls.length;
+    await resumed.page.evaluate(() => { const original = Date.now; Date.now = () => original() + 7200000; });
+    await resumed.panel.getByRole("button", { name: "Close", exact: true }).click();
+    await resumed.open();
+    await resumed.panel.getByRole("button", { name: "Resume scan", exact: true }).click();
+    await resumed.panel.getByRole("status").filter({ hasText: "Compared" }).waitFor();
+    assert.equal(resumed.calls.length, beforeResume + 3);
+    assert.equal(resumed.calls.filter(url => url.pathname.includes("/following/") && !url.searchParams.has("max_id")).length, 1);
+    assert.equal(resumed.data[key].pending, null);
+    assert.deepEqual(resumed.errors, []);
+    await resumed.context.close();
+    console.log("Browser checks passed: no background API lookups, explicit photo loading, cached views, local Keep during restrictions, persisted cooldown across reload/cache clearing, Retry-After, manual verification acknowledgement, following-first scan, exact early completion, and resume from saved cursor after cooldown. All requests mocked; no live account changes.");
+  } finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });

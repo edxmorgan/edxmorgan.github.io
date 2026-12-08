@@ -23,10 +23,12 @@ test("caches separate accounts and clears only the selected account", async () =
   assert.equal((await f.store.load("100")).snapshot, null);
   assert((await f.store.load("200")).snapshot);
 });
-test("expires paused scans after one hour, preserving completed results", async () => {
+test("expires paused scans after 24 hours, preserving newer completed results", async () => {
   const f = fixture();
   await f.store.save({ accountId: "100", snapshot: { completedAt: f.now() }, pending: { startedAt: f.now() } });
-  f.advance(RESUME_AGE);
+  f.advance(3600000);
+  await f.store.save({ accountId: "100", snapshot: { completedAt: f.now() }, pending: { startedAt: f.now() - 3600000 } });
+  f.advance(RESUME_AGE - 3600000);
   const loaded = await f.store.load("100");
   assert.equal(loaded.pending, null);
   assert(loaded.snapshot);
@@ -71,4 +73,25 @@ test("review queue survives storage and can revisit kept accounts without revivi
   saved.review = null;
   prepareReview(saved);
   assert.equal(nextReviewUser(saved).id, "2");
+});
+test("cooldowns survive cache clearing and are isolated by account", async () => {
+  const f = fixture();
+  await f.store.restrict("100", { until: f.now() + 3600000, needsVerification: false });
+  await f.store.clear("100");
+  await f.store.load("100");
+  assert.equal((await f.store.restriction("100")).until, f.now() + 3600000);
+  assert.equal(await f.store.restriction("200"), null);
+  await f.store.restrict("100", { until: f.now() + 1000, needsVerification: false });
+  assert.equal((await f.store.restriction("100")).until, f.now() + 3600000);
+  f.advance(3600000);
+  assert.equal(await f.store.restriction("100"), null);
+});
+test("verification checks remain paused until explicitly acknowledged", async () => {
+  const f = fixture();
+  await f.store.restrict("100", { until: f.now(), needsVerification: true });
+  f.advance(CACHE_AGE * 2);
+  await f.store.load("100");
+  assert.equal((await f.store.restriction("100")).needsVerification, true);
+  await f.store.clearRestriction("100");
+  assert.equal(await f.store.restriction("100"), null);
 });
