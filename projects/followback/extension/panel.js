@@ -29,7 +29,7 @@
   panel.setAttribute("aria-label", "Followback");
   const header = make("header", "", panel);
   make("h1", "Followback", header);
-  make("small", "1.1.2", header);
+  make("small", "1.2.0", header);
   const close = make("button", "Close", header);
   make("p", "Connection lists are cached locally in this browser for up to 24 hours. No passwords or login cookies are stored.", panel);
   const controls = make("div", "", panel);
@@ -46,7 +46,7 @@
   const results = make("div", "", panel);
   results.hidden = true;
   const count = make("p", "", results);
-  make("small", "Cached results are a snapshot, not a live list. Each Unfollow changes your Instagram account and requires confirmation.", results);
+  make("small", "Cached results are a snapshot. Clicking Unfollow changes your Instagram account immediately.", results);
   const search = make("input", "", results);
   search.type = "search";
   search.placeholder = "Search usernames";
@@ -60,6 +60,8 @@
   const store = globalThis.FollowbackCache.createStore(chrome.storage.local);
   const newClient = () => globalThis.FollowbackSession.createClient({
     fetcher: fetch.bind(globalThis), cookie: () => document.cookie,
+    native: () => globalThis.FollowbackSession.nativeConfig(document, fetch.bind(globalThis),
+      performance.getEntriesByType("resource").map(resource => resource.name)),
     claim: () => { try { return sessionStorage.getItem("www-claim-v2") || ""; } catch (_) { return ""; } }
   });
   let client = newClient(), record = null, controller = null, page = 0, busy = true, operation = null;
@@ -113,9 +115,9 @@
     next.disabled = page + 1 >= pages;
   }
   async function unfollow(user) {
-    if (busy || !confirm("Unfollow @" + user.username + " on Instagram?")) return;
+    if (busy) return;
     busy = true;
-    operation = { id: user.id, pending: true, message: "Sending unfollow request..." };
+    operation = { id: user.id, pending: true, message: "Preparing Instagram's native unfollow request..." };
     render();
     try {
       await locked(async () => {

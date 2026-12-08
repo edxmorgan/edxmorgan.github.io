@@ -1,6 +1,56 @@
 (function (root) {
   "use strict";
-  function createClient({ fetcher, cookie, claim = () => "", pause = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+  const operationIds = new WeakMap();
+  function operationId(source) {
+    const marker = '__d("usePolarisUnfollowMutation_instagramRelayOperation"';
+    const start = source.indexOf(marker);
+    if (start < 0) return null;
+    const end = source.indexOf("__d(", start + marker.length);
+    return source.slice(start, end < 0 ? start + 2000 : end).match(/exports\s*=\s*["'](\d+)["']/)?.[1] || null;
+  }
+  async function nativeConfig(document, fetcher, resources = []) {
+    const modules = {};
+    for (const script of document.querySelectorAll('script[type="application/json"]')) {
+      let data;
+      try { data = JSON.parse(script.textContent); } catch (_) { continue; }
+      const stack = [data];
+      while (stack.length) {
+        const value = stack.pop();
+        if (!value || typeof value !== "object") continue;
+        if (Array.isArray(value) && ["DTSGInitialData", "LSD", "SiteData"].includes(value[0]) &&
+            value[2] && typeof value[2] === "object") modules[value[0]] = value[2];
+        for (const child of Object.values(value)) if (child && typeof child === "object") stack.push(child);
+      }
+    }
+    if (!modules.DTSGInitialData?.token || !modules.LSD?.token) {
+      throw new Error("Instagram's native session data is unavailable. Refresh Instagram and reopen Followback.");
+    }
+    let docId = operationIds.get(document);
+    if (!docId) {
+      for (const script of document.scripts) {
+        docId = operationId(script.textContent || "");
+        if (docId) break;
+      }
+    }
+    if (!docId) {
+      const urls = [...new Set([...document.scripts].map(script => script.src).concat(resources))].reverse();
+      for (const raw of urls) {
+        let url;
+        try { url = new URL(raw); } catch (_) { continue; }
+        if (url.protocol !== "https:" || !/(^|\.)cdninstagram\.com$/.test(url.hostname) ||
+            !/\.js$/.test(url.pathname)) continue;
+        try {
+          const response = await fetcher(url.href, { credentials: "omit", cache: "force-cache", signal: AbortSignal.timeout(8000) });
+          if (response.ok) docId = operationId(await response.text());
+        } catch (_) { continue; }
+        if (docId) break;
+      }
+    }
+    if (!docId) throw new Error("Instagram's native unfollow operation is not loaded. Open a profile's Following menu, then try again.");
+    operationIds.set(document, docId);
+    return { docId, dtsg: modules.DTSGInitialData.token, lsd: modules.LSD.token, revision: modules.SiteData?.client_revision };
+  }
+  function createClient({ fetcher, cookie, native, claim = () => "", pause = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
     let account = null, blocked = false, lastRequest = 0;
     let updatedClaim = "";
     const webSession = root.crypto?.randomUUID?.().replace(/-/g, "").match(/.{6}/g)?.slice(0, 3).join(":");
@@ -12,7 +62,7 @@
     function checkSession() {
       if (!account || cookies("ds_user_id") !== account.id) throw new Error("Instagram account changed or logged out. Reload Instagram and scan again.");
     }
-    async function request(path, { signal, method = "GET", body } = {}) {
+    async function request(path, { signal, method = "GET", body, graphql = false, extraHeaders = {} } = {}) {
       if (blocked) throw new Error("Requests stopped. Resolve the Instagram challenge or restriction before reloading this tab.");
       if (signal?.aborted) throw new DOMException("Scan stopped.", "AbortError");
       const wait = 1500 - (Date.now() - lastRequest);
@@ -24,6 +74,7 @@
         "X-ASBD-ID": "359341", "X-IG-WWW-Claim": updatedClaim || claim() || "0"
       };
       if (webSession) headers["X-Web-Session-ID"] = webSession;
+      Object.assign(headers, extraHeaders);
       if (method === "POST") {
         const csrf = cookies("csrftoken");
         if (!csrf) throw new Error("Instagram's CSRF cookie is unavailable. Reload Instagram.");
@@ -31,7 +82,7 @@
         headers["Content-Type"] = "application/x-www-form-urlencoded";
       }
       lastRequest = Date.now();
-      const response = await fetcher("https://www.instagram.com/api/v1/" + path, {
+      const response = await fetcher(graphql ? "https://www.instagram.com/api/graphql" : "https://www.instagram.com/api/v1/" + path, {
         method, headers, body, signal, credentials: "include", redirect: "error"
       });
       const receivedClaim = response.headers?.get("x-ig-set-www-claim");
@@ -51,7 +102,8 @@
           ? "Instagram returned no confirmation for this unfollow. Open the profile to check before retrying."
           : "Instagram did not return account data. Open Instagram and check your login.");
       }
-      if (data.status !== "ok" || data.challenge || data.checkpoint_url || data.require_login) {
+      if ((!graphql && data.status !== "ok") || data.errors?.length ||
+          data.challenge || data.checkpoint_url || data.require_login) {
         blocked = true;
         throw new Error("Instagram refused the request. Resolve any login or account check before trying again.");
       }
@@ -121,11 +173,26 @@
       checkSession();
       const targetId = id(user.id);
       if (!targetId || targetId === account.id) throw new Error("Invalid target account.");
-      const data = await request("friendships/destroy/" + targetId + "/", {
-        method: "POST", signal,
-        body: new URLSearchParams({ user_id: targetId, container_module: "profile" }).toString()
+      if (!native) throw new Error("Native Instagram unfollow support is unavailable. Reload the extension and Instagram.");
+      const config = await native();
+      checkSession();
+      const body = new URLSearchParams({
+        av: account.id, __user: "0", __a: "1", __d: "www",
+        fb_dtsg: config.dtsg, lsd: config.lsd,
+        jazoest: "2" + [...config.dtsg].reduce((sum, char) => sum + char.charCodeAt(0), 0),
+        fb_api_caller_class: "RelayModern", fb_api_req_friendly_name: "usePolarisUnfollowMutation",
+        server_timestamps: "true", doc_id: config.docId,
+        variables: JSON.stringify({ target_user_id: targetId, container_module: "profile", nav_chain: "PolarisProfilePostsTabRoot:profilePage:1:via_cold_start" })
       });
-      if (data.friendship_status?.following !== false) throw new Error("Instagram did not confirm the unfollow. Check the profile before trying again.");
+      if (config.revision) body.set("__rev", String(config.revision));
+      const data = await request("", {
+        method: "POST", signal, graphql: true, body: body.toString(),
+        extraHeaders: { "X-FB-Friendly-Name": "usePolarisUnfollowMutation", "X-FB-LSD": config.lsd }
+      });
+      const result = data.data?.xdt_destroy_friendship;
+      if (result?.friendship_status?.following !== false || (result.id && String(result.id) !== targetId)) {
+        throw new Error("Instagram did not confirm the unfollow. Check the profile before trying again.");
+      }
     }
     return { identify, bindAccount, connections, unfollow, sessionAccountId: () => id(cookies("ds_user_id")) };
   }
@@ -133,7 +200,7 @@
     return [...following.values()].filter(user => !followers.has(user.id))
       .sort((a, b) => a.username.localeCompare(b.username));
   }
-  const api = { createClient, compare };
+  const api = { createClient, compare, nativeConfig, operationId };
   root.FollowbackSession = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(globalThis);

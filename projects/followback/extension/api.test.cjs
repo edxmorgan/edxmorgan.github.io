@@ -1,12 +1,14 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { createClient, compare } = require("./api.js");
+const { createClient, compare, nativeConfig, operationId } = require("./api.js");
+const native = async () => ({ docId: "111", dtsg: "test-dtsg", lsd: "test-lsd" });
 function setup(responses) {
   const calls = [];
   let cookieValue = "ds_user_id=100; csrftoken=test-only";
   const client = createClient({
     cookie: () => cookieValue,
     claim: () => "test-claim",
+    native,
     pause: async () => {},
     fetcher: async (url, options) => {
       calls.push({ url, ...options });
@@ -79,18 +81,21 @@ test("rate limits stop further requests without retry", async () => {
   assert.equal(calls.length, 2);
 });
 test("unfollow requires explicit call and verified server response", async () => {
-  const { client, calls } = setup([identity, { status: "ok", friendship_status: { following: false } }]);
+  const { client, calls } = setup([identity, { data: { xdt_destroy_friendship: { id: "123", friendship_status: { following: false } } } }]);
   await client.identify();
   assert.equal(calls.length, 1);
   await client.unfollow({ id: "123", username: "example" });
   assert.equal(calls[1].method, "POST");
-  assert.match(calls[1].url, /friendships\/destroy\/123\//);
+  assert.equal(calls[1].url, "https://www.instagram.com/api/graphql");
+  const body = new URLSearchParams(calls[1].body);
+  assert.equal(body.get("doc_id"), "111");
+  assert.equal(JSON.parse(body.get("variables")).target_user_id, "123");
   assert.equal(calls[1].headers["X-CSRFToken"], "test-only");
   assert.equal(calls[1].headers["X-IG-WWW-Claim"], "test-claim");
   assert.equal(calls[1].headers["X-ASBD-ID"], "359341");
 });
 test("cached account binding sends only the requested unfollow, no profile lookup", async () => {
-  const { client, calls } = setup([{ status: "ok", friendship_status: { following: false } }]);
+  const { client, calls } = setup([{ data: { xdt_destroy_friendship: { id: "123", friendship_status: { following: false } } } }]);
   client.bindAccount("100");
   await client.unfollow({ id: "123", username: "example" });
   assert.equal(calls.length, 1);
@@ -101,6 +106,7 @@ test("HTML mutation response is an unconfirmed action and is never retried", asy
   let calls = 0;
   const client = createClient({
     cookie: () => "ds_user_id=100; csrftoken=test-only", pause: async () => {},
+    native,
     fetcher: async () => { calls++; return { ok: true, status: 200, text: async () => "<html>Unexpected page</html>" }; }
   });
   client.bindAccount("100");
@@ -117,7 +123,7 @@ test("account switches and missing CSRF block writes", async () => {
   assert.equal(calls.length, 1);
 });
 test("cancellation prevents requests and failed unfollows aren't marked successful", async () => {
-  const { client, calls } = setup([identity, { status: "ok", friendship_status: { following: true } }]);
+  const { client, calls } = setup([identity, { data: { xdt_destroy_friendship: { friendship_status: { following: true } } } }]);
   await client.identify();
   const controller = new AbortController();
   controller.abort();
@@ -153,5 +159,26 @@ test("completed checkpoint avoids refetching that list", async () => {
     checkpoint: { users: [{ id: "1", username: "friend" }], cursor: "", seen: [], done: true }
   });
   assert.equal(users.size, 1);
+  assert.equal(calls.length, 1);
+});
+test("extracts operation identifiers without executing page code", async () => {
+  const source = '__d("usePolarisUnfollowMutation_instagramRelayOperation",[],function(a,b,c,d,e){e.exports="123456"},null);';
+  assert.equal(operationId(source), "123456");
+  const script = { textContent: JSON.stringify({ define: [
+    ["DTSGInitialData", [], { token: "test-dtsg" }],
+    ["LSD", [], { token: "test-lsd" }],
+    ["SiteData", [], { client_revision: 5 }]
+  ] }) };
+  const doc = { querySelectorAll: () => [script], scripts: [{ textContent: source }] };
+  const config = await nativeConfig(doc, () => { throw new Error("No fetch expected"); });
+  assert.equal(config.docId, "123456");
+  assert.equal(config.dtsg, "test-dtsg");
+  assert.equal(config.revision, 5);
+});
+test("refuses missing native session metadata before any mutation", async () => {
+  await assert.rejects(nativeConfig({ querySelectorAll: () => [] }, () => {}), /session data/);
+  const { client, calls } = setup([{ data: { xdt_destroy_friendship: { id: "999", friendship_status: { following: false } } } }]);
+  client.bindAccount("100");
+  await assert.rejects(client.unfollow({ id: "123" }), /did not confirm/);
   assert.equal(calls.length, 1);
 });
