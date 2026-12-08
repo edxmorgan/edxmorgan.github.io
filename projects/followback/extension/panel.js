@@ -29,7 +29,7 @@
   panel.setAttribute("aria-label", "Followback");
   const header = make("header", "", panel);
   make("h1", "Followback", header);
-  make("small", "1.3.2", header);
+  make("small", "1.3.3", header);
   const close = make("button", "Close", header);
   const controls = make("div", "", panel);
   controls.className = "controls";
@@ -102,6 +102,7 @@
   });
   let client = newClient(), record = null, controller = null, busy = true;
   let current = null, operation = null, photoPending = null, cooldownUntil = 0;
+  let listPhotoTimer = null, photosPaused = false;
   const attemptedPhotos = new Set(), photoErrors = new Map(), sessionRemoved = new Set();
   const accountId = client.sessionAccountId();
   function checkAccount() {
@@ -139,7 +140,7 @@
     const remaining = snapshot.users.filter(user => !removed.has(user.id) && !kept.has(user.id)).length;
     count.textContent = remaining + " remaining · " + kept.size + " kept · " + removed.size + " unfollowed";
     freshness.textContent = "Scan: " + new Date(snapshot.completedAt).toLocaleString() + ". Saved in this browser.";
-    reviewMode.disabled = listMode.disabled = busy || !!photoPending;
+    reviewMode.disabled = listMode.disabled = busy;
     reviewMode.setAttribute("aria-pressed", String(view === "review"));
     listMode.setAttribute("aria-pressed", String(view === "list"));
     review.hidden = view !== "review" || !current;
@@ -154,13 +155,24 @@
       const pages = Math.max(1, Math.ceil(filtered.length / 25));
       listPage = Math.min(listPage, pages - 1);
       list.replaceChildren();
-      for (const user of filtered.slice(listPage * 25, (listPage + 1) * 25)) {
+      const visible = filtered.slice(listPage * 25, (listPage + 1) * 25);
+      for (const user of visible) {
         const row = make("li", "", list);
         const url = Session.photoUrl(user.photoUrl);
+        const avatar = make("span", user.username.charAt(0).toUpperCase(), row);
+        avatar.style.cssText = "width:36px;height:36px;flex-shrink:0;display:grid;place-items:center;background:#f5f5f5;border-radius:3px;font-size:13px;color:#666;overflow:hidden";
+        avatar.setAttribute("aria-label", "Profile picture of @" + user.username);
         if (url) {
-          const thumbnail = make("img", "", row);
+          avatar.textContent = "";
+          const thumbnail = make("img", "", avatar);
           thumbnail.src = url; thumbnail.alt = ""; thumbnail.referrerPolicy = "no-referrer";
-          thumbnail.onerror = () => { thumbnail.hidden = true; };
+          thumbnail.onerror = () => {
+            avatar.textContent = user.username.charAt(0).toUpperCase();
+            if (!photoErrors.has(user.id)) {
+              photoErrors.set(user.id, "Photo unavailable.");
+              if (host.isConnected) render();
+            }
+          };
         }
         const link = make("a", "@" + user.username, row);
         link.href = "https://www.instagram.com/" + encodeURIComponent(user.username) + "/";
@@ -179,6 +191,13 @@
       pageLabel.textContent = (listPage + 1) + " / " + pages;
       previous.disabled = listPage === 0;
       next.disabled = listPage + 1 >= pages;
+      clearTimeout(listPhotoTimer);
+      const missing = visible.find(user => (!Session.photoUrl(user.photoUrl) || photoErrors.has(user.id)) && !attemptedPhotos.has(user.id));
+      if (missing && !busy && !photoPending && !photosPaused) {
+        listPhotoTimer = setTimeout(() => {
+          if (host.isConnected && view === "list") loadPhoto(missing);
+        }, 250);
+      }
       return;
     }
     if (!current) return;
@@ -216,7 +235,7 @@
     if (!url && !attemptedPhotos.has(user.id) && !busy && !photoPending) queueMicrotask(() => loadPhoto(user));
   }
   async function loadPhoto(user) {
-    if (busy || photoPending || current?.id !== user.id) return;
+    if (busy || photoPending || !host.isConnected || (view === "review" && current?.id !== user.id)) return;
     photoPending = user.id;
     attemptedPhotos.add(user.id);
     photoErrors.delete(user.id);
@@ -235,7 +254,13 @@
           await store.save(record);
         }
       });
-    } catch (error) { photoErrors.set(user.id, error.message); }
+    } catch (error) {
+      photoErrors.set(user.id, error.message);
+      if (/restricted|Requests stopped|login|account changed|logged out|HTTP|fetch|network/i.test(error.message)) {
+        photosPaused = true;
+        status.textContent = error.message;
+      }
+    }
     finally { photoPending = null; if (host.isConnected) render(); }
   }
   async function decide(kind, selected = current) {
@@ -313,6 +338,7 @@
         record.pending = null;
         await store.save(record);
         attemptedPhotos.clear();
+        photosPaused = false;
         status.textContent = (account.username ? "@" + account.username : "Your signed-in account") + " · " + followers.size + " followers · " + following.size + " following.";
       });
     } catch (error) {
@@ -326,7 +352,7 @@
   keep.addEventListener("click", () => decide("keep"));
   unfollow.addEventListener("click", () => decide("unfollow"));
   async function setView(value) {
-    if (busy || photoPending) return;
+    if (busy) return;
     busy = true; render();
     try {
       await locked(async () => {
@@ -372,7 +398,7 @@
     } catch (error) { status.textContent = error.message; }
     finally { busy = false; render(); }
   });
-  close.addEventListener("click", () => { controller?.abort(); host.remove(); });
+  close.addEventListener("click", () => { controller?.abort(); clearTimeout(listPhotoTimer); host.remove(); });
   document.documentElement.append(host);
   render();
   (async () => {
