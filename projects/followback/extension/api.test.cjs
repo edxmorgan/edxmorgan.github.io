@@ -46,6 +46,8 @@ test("identifies self, paginates completely, and compares numeric IDs", async ()
   const following = await client.connections("following");
   assert.deepEqual(compare(followers, following), [{ id: "3", username: "nonmutual" }]);
   assert.match(calls[2].url, /max_id=page2/);
+  assert.equal(new URL(calls[1].url).searchParams.get("count"), "50");
+  assert.equal(new URL(calls[3].url).searchParams.get("count"), "100");
   assert(calls.every(call => call.method === "GET" && call.credentials === "include"));
 });
 test("rejects truncated lists and repeated cursors", async () => {

@@ -66,7 +66,7 @@
       const users = new Map(), seen = new Set();
       let cursor = "";
       for (let page = 0; page < 10000; page++) {
-        const params = new URLSearchParams({ count: "50" });
+        const params = new URLSearchParams({ count: kind === "following" ? "100" : "50" });
         if (cursor) params.set("max_id", cursor);
         const data = await request("friendships/" + account.id + "/" + kind + "/?" + params, { signal });
         if (data.should_limit_list_of_followers === true || data.should_limit_list_of_followings === true) {
