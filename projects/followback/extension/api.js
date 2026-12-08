@@ -47,16 +47,17 @@
       const sessionId = id(cookies("ds_user_id"));
       if (!sessionId) throw new Error("Log into Instagram in this tab first.");
       const data = await request("accounts/edit/web_form_data/", { signal });
-      const form = data.form_data || {};
-      const username = String(form.username || "").toLowerCase();
-      if (!/^[a-z0-9._]{1,30}$/.test(username)) throw new Error("Instagram's account response changed. Cannot safely identify your account.");
-      let userId = id(form.user_id || form.username_id || form.pk || form.id);
-      if (!userId) {
-        const profile = await request("users/web_profile_info/?username=" + encodeURIComponent(username), { signal });
-        userId = id(profile.data?.user?.id);
+      if (id(cookies("ds_user_id")) !== sessionId) throw new Error("Instagram account changed while detecting your session. Scan again.");
+      const candidates = [data.form_data?.user, data.form_data, data.user, data.data?.user].filter(Boolean);
+      let username = null;
+      for (const user of candidates) {
+        const userId = id(user.user_id || user.username_id || user.pk || user.id);
+        if (userId && userId !== sessionId) throw new Error("The active Instagram account could not be verified.");
+        const name = typeof user.username === "string" ? user.username.toLowerCase() : "";
+        if (/^[a-z0-9._]{1,30}$/.test(name)) username = name;
       }
-      if (userId !== sessionId) throw new Error("The active Instagram account could not be verified.");
-      account = { id: userId, username };
+      // The session cookie selects the account; the username is only a display label.
+      account = { id: sessionId, username };
       return account;
     }
     async function connections(kind, signal, progress) {

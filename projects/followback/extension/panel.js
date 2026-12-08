@@ -24,6 +24,7 @@
   panel.setAttribute("aria-label", "Followback");
   const header = make("header", "", panel);
   make("h1", "Followback", header);
+  make("small", "1.0.1", header);
   const close = make("button", "Close", header);
   make("p", "Uses your active Instagram session. Account lists stay in this tab.", panel);
   const controls = make("div", "", panel);
@@ -102,14 +103,15 @@
     const progress = (kind, size) => { status.textContent = "Reading " + kind + ": " + size + " accounts..."; };
     try {
       const account = await client.identify(controller.signal);
-      status.textContent = "Scanning @" + account.username + "...";
+      const label = account.username ? "@" + account.username : "Your signed-in account";
+      status.textContent = "Scanning " + label + "...";
       const followers = await client.connections("followers", controller.signal, progress);
       const following = await client.connections("following", controller.signal, progress);
       users = FollowbackSession.compare(followers, following);
       page = 0;
       search.value = "";
       results.hidden = false;
-      status.textContent = "@" + account.username + " · " + followers.size + " followers · " + following.size + " following. Results reflect this scan.";
+      status.textContent = label + " · " + followers.size + " followers · " + following.size + " following. Results reflect this scan.";
       render();
     } catch (error) {
       status.textContent = error.name === "AbortError" ? "Scan stopped. No partial comparison is shown." : error.message;

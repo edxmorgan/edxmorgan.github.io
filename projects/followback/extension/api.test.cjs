@@ -17,6 +17,23 @@ function setup(responses) {
   return { client, calls, setCookie: value => { cookieValue = value; } };
 }
 const identity = { status: "ok", form_data: { username: "owner", user_id: "100" } };
+test("accepts nested identity and missing optional username", async () => {
+  for (const [response, username] of [
+    [{ status: "ok", form_data: { user: { username: "Owner", pk: "100" } } }, "owner"],
+    [{ status: "ok", user: { username: "Owner", pk: "100" } }, "owner"],
+    [{ status: "ok", form_data: {} }, null],
+    [{ status: "ok" }, null]
+  ]) {
+    const { client, calls } = setup([response, { status: "ok", users: [] }]);
+    assert.deepEqual(await client.identify(), { id: "100", username });
+    await client.connections("followers");
+    assert.match(calls[1].url, /friendships\/100\/followers/);
+  }
+});
+test("rejects an identity that contradicts the signed-in account", async () => {
+  const { client } = setup([{ status: "ok", form_data: { user: { pk: "999", username: "other" } } }]);
+  await assert.rejects(client.identify(), /could not be verified/);
+});
 test("identifies self, paginates completely, and compares numeric IDs", async () => {
   const { client, calls } = setup([
     identity,
