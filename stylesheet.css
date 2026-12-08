@@ -45,6 +45,9 @@ h2 { font-size: 14px; font-weight: 600; margin-bottom: 12px; }
 .column span { display: block; color: #666; }
 .column p:last-child { margin-bottom: 0; }
 .footer { margin-top: 28px; color: #666; font-size: 13px; }
+.project-list article { margin-bottom: 20px; }
+.project-list h2 { margin-bottom: 4px; font-weight: 500; }
+.project-list p { color: #666; font-size: 14px; }
 .article-page { max-width: 700px; padding-bottom: 60px; }
 .kicker { margin-bottom: 24px; color: #666; font-size: 14px; }
 .article-intro h1 { font-size: 28px; overflow-wrap: anywhere; }
