@@ -15,7 +15,7 @@
     *{box-sizing:border-box}section{height:100%;overflow:auto;background:#fff;color:#222;border:1px solid #ccc;border-radius:4px;padding:20px;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
     header,.controls,li,.pager{display:flex;gap:10px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:20px;margin:0}p{margin:12px 0;color:#666}
     button,input{font:inherit;font-size:13px;background:#fff;color:#222;border:1px solid #bbb;border-radius:3px;padding:5px 8px}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:hover{background:#f5f5f5}input{width:100%;margin:10px 0}a{color:inherit;text-underline-offset:3px}button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid #666;outline-offset:3px}
-    ul{list-style:none;padding:0;margin:12px 0}li{padding:10px 0;border-bottom:1px solid #eee}li a{flex:1;min-width:150px;overflow-wrap:anywhere}.pager{font-size:12px}small{font-size:12px;color:#666}[hidden]{display:none!important}
+    ul{list-style:none;padding:0;margin:12px 0}li{padding:10px 0;border-bottom:1px solid #eee}li a{flex:1;min-width:150px;overflow-wrap:anywhere}.row-status{flex-basis:100%;font-size:12px;color:#666}.pager{font-size:12px}small{font-size:12px;color:#666}[hidden]{display:none!important}
   `;
   const make = (tag, text, parent) => {
     const element = document.createElement(tag);
@@ -29,7 +29,7 @@
   panel.setAttribute("aria-label", "Followback");
   const header = make("header", "", panel);
   make("h1", "Followback", header);
-  make("small", "1.1.1", header);
+  make("small", "1.1.2", header);
   const close = make("button", "Close", header);
   make("p", "Connection lists are cached locally in this browser for up to 24 hours. No passwords or login cookies are stored.", panel);
   const controls = make("div", "", panel);
@@ -58,8 +58,11 @@
   const pageLabel = make("span", "", pager);
   const next = make("button", "Next", pager);
   const store = globalThis.FollowbackCache.createStore(chrome.storage.local);
-  const newClient = () => globalThis.FollowbackSession.createClient({ fetcher: fetch.bind(globalThis), cookie: () => document.cookie });
-  let client = newClient(), record = null, controller = null, page = 0, busy = true;
+  const newClient = () => globalThis.FollowbackSession.createClient({
+    fetcher: fetch.bind(globalThis), cookie: () => document.cookie,
+    claim: () => { try { return sessionStorage.getItem("www-claim-v2") || ""; } catch (_) { return ""; } }
+  });
+  let client = newClient(), record = null, controller = null, page = 0, busy = true, operation = null;
   const accountId = client.sessionAccountId();
   const PAGE_SIZE = 25;
   function checkAccount() {
@@ -93,9 +96,15 @@
       link.href = "https://www.instagram.com/" + encodeURIComponent(user.username) + "/";
       link.target = "_blank";
       link.rel = "noopener noreferrer";
-      const button = make("button", removed.has(user.id) ? "Unfollowed" : "Unfollow", row);
+      const pending = operation?.id === user.id && operation.pending;
+      const button = make("button", removed.has(user.id) ? "Unfollowed" : pending ? "Unfollowing..." : "Unfollow", row);
       button.disabled = busy || removed.has(user.id);
       button.addEventListener("click", () => unfollow(user));
+      if (operation?.id === user.id) {
+        const message = make("span", operation.message, row);
+        message.className = "row-status";
+        message.setAttribute("role", operation.error ? "alert" : "status");
+      }
     }
     if (!filtered.length) make("li", snapshot.users.length ? "No matching usernames." : "Everyone you follow appears in this followers snapshot.", list);
     count.textContent = snapshot.users.length + " not following back · " + removed.size + " unfollowed";
@@ -106,25 +115,31 @@
   async function unfollow(user) {
     if (busy || !confirm("Unfollow @" + user.username + " on Instagram?")) return;
     busy = true;
+    operation = { id: user.id, pending: true, message: "Sending unfollow request..." };
     render();
     try {
       await locked(async () => {
         record = await store.load(accountId);
         if (!record.snapshot?.users.some(item => item.id === user.id)) throw new Error("This snapshot changed. Review the latest list.");
         if (record.snapshot.removedIds.includes(user.id)) throw new Error("Already unfollowed in this cache.");
-        await client.identify();
+        client.bindAccount(accountId);
         await client.unfollow(user);
         record.snapshot.removedIds.push(user.id);
+        operation = { id: user.id, message: "Instagram confirmed this unfollow." };
         status.textContent = "Unfollowed @" + user.username + ".";
         try { await store.save(record); }
         catch (_) { status.textContent += " Could not save this action to the cache. Check the profile before retrying."; }
       });
-    } catch (error) { status.textContent = error.message; }
+    } catch (error) {
+      operation = { id: user.id, error: true, message: error.message };
+      status.textContent = error.message;
+    }
     finally { busy = false; render(); }
   }
   async function run(shouldResume) {
     if (busy) return;
     busy = true;
+    operation = null;
     controller = new AbortController();
     render();
     try {

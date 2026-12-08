@@ -1,7 +1,9 @@
 (function (root) {
   "use strict";
-  function createClient({ fetcher, cookie, pause = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+  function createClient({ fetcher, cookie, claim = () => "", pause = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
     let account = null, blocked = false, lastRequest = 0;
+    let updatedClaim = "";
+    const webSession = root.crypto?.randomUUID?.().replace(/-/g, "").match(/.{6}/g)?.slice(0, 3).join(":");
     const cookies = key => {
       const part = cookie().split(";").map(value => value.trim()).find(value => value.startsWith(key + "="));
       return part ? decodeURIComponent(part.slice(key.length + 1)) : "";
@@ -17,7 +19,11 @@
       if (wait > 0) await pause(wait);
       if (signal?.aborted) throw new DOMException("Scan stopped.", "AbortError");
       if (account) checkSession();
-      const headers = { "X-IG-App-ID": "936619743392459", "X-Requested-With": "XMLHttpRequest" };
+      const headers = {
+        "X-IG-App-ID": "936619743392459", "X-Requested-With": "XMLHttpRequest",
+        "X-ASBD-ID": "359341", "X-IG-WWW-Claim": updatedClaim || claim() || "0"
+      };
+      if (webSession) headers["X-Web-Session-ID"] = webSession;
       if (method === "POST") {
         const csrf = cookies("csrftoken");
         if (!csrf) throw new Error("Instagram's CSRF cookie is unavailable. Reload Instagram.");
@@ -28,14 +34,23 @@
       const response = await fetcher("https://www.instagram.com/api/v1/" + path, {
         method, headers, body, signal, credentials: "include", redirect: "error"
       });
+      const receivedClaim = response.headers?.get("x-ig-set-www-claim");
+      if (receivedClaim) updatedClaim = receivedClaim;
       if ([401, 403, 429].includes(response.status)) {
         blocked = true;
         throw new Error("Instagram requires a login check or has restricted requests. Scan stopped; open Instagram to resolve it.");
       }
       if (!response.ok) throw new Error("Instagram returned HTTP " + response.status + ". No complete results are available.");
       let data;
-      try { data = await response.json(); }
-      catch (_) { throw new Error("Instagram did not return account data. Open Instagram and check your login."); }
+      try {
+        data = response.text
+          ? JSON.parse((await response.text()).replace(/^\s*for\s*\(;;\);\s*/, ""))
+          : await response.json();
+      } catch (_) {
+        throw new Error(method === "POST"
+          ? "Instagram returned no confirmation for this unfollow. Open the profile to check before retrying."
+          : "Instagram did not return account data. Open Instagram and check your login.");
+      }
       if (data.status !== "ok" || data.challenge || data.checkpoint_url || data.require_login) {
         blocked = true;
         throw new Error("Instagram refused the request. Resolve any login or account check before trying again.");
@@ -59,6 +74,12 @@
       // The session cookie selects the account; the username is only a display label.
       account = { id: sessionId, username };
       return account;
+    }
+    function bindAccount(expectedId) {
+      if (!id(expectedId) || id(cookies("ds_user_id")) !== expectedId) {
+        throw new Error("Instagram account changed or logged out. Close and reopen Followback.");
+      }
+      account = { id: expectedId, username: null };
     }
     async function connections(kind, signal, progress, { checkpoint, onCheckpoint } = {}) {
       checkSession();
@@ -106,7 +127,7 @@
       });
       if (data.friendship_status?.following !== false) throw new Error("Instagram did not confirm the unfollow. Check the profile before trying again.");
     }
-    return { identify, connections, unfollow, sessionAccountId: () => id(cookies("ds_user_id")) };
+    return { identify, bindAccount, connections, unfollow, sessionAccountId: () => id(cookies("ds_user_id")) };
   }
   function compare(followers, following) {
     return [...following.values()].filter(user => !followers.has(user.id))

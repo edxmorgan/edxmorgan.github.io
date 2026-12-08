@@ -6,6 +6,7 @@ function setup(responses) {
   let cookieValue = "ds_user_id=100; csrftoken=test-only";
   const client = createClient({
     cookie: () => cookieValue,
+    claim: () => "test-claim",
     pause: async () => {},
     fetcher: async (url, options) => {
       calls.push({ url, ...options });
@@ -85,6 +86,26 @@ test("unfollow requires explicit call and verified server response", async () =>
   assert.equal(calls[1].method, "POST");
   assert.match(calls[1].url, /friendships\/destroy\/123\//);
   assert.equal(calls[1].headers["X-CSRFToken"], "test-only");
+  assert.equal(calls[1].headers["X-IG-WWW-Claim"], "test-claim");
+  assert.equal(calls[1].headers["X-ASBD-ID"], "359341");
+});
+test("cached account binding sends only the requested unfollow, no profile lookup", async () => {
+  const { client, calls } = setup([{ status: "ok", friendship_status: { following: false } }]);
+  client.bindAccount("100");
+  await client.unfollow({ id: "123", username: "example" });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "POST");
+  assert.throws(() => client.bindAccount("999"), /changed/);
+});
+test("HTML mutation response is an unconfirmed action and is never retried", async () => {
+  let calls = 0;
+  const client = createClient({
+    cookie: () => "ds_user_id=100; csrftoken=test-only", pause: async () => {},
+    fetcher: async () => { calls++; return { ok: true, status: 200, text: async () => "<html>Unexpected page</html>" }; }
+  });
+  client.bindAccount("100");
+  await assert.rejects(client.unfollow({ id: "123" }), /no confirmation/);
+  assert.equal(calls, 1);
 });
 test("account switches and missing CSRF block writes", async () => {
   const { client, calls, setCookie } = setup([identity]);
