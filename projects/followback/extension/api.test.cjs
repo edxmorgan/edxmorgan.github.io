@@ -104,3 +104,33 @@ test("cancellation prevents requests and failed unfollows aren't marked successf
   assert.equal(calls.length, 1);
   await assert.rejects(client.unfollow({ id: "123" }), /did not confirm/);
 });
+test("resumes at the last saved cursor after a network failure", async () => {
+  const first = setup([identity,
+    { status: "ok", users: [{ pk: "1", username: "first" }], next_max_id: "page2" },
+    { http: 500 }
+  ]);
+  await first.client.identify();
+  let saved;
+  await assert.rejects(first.client.connections("followers", undefined, undefined, {
+    onCheckpoint: state => { saved = structuredClone(state); }
+  }), /HTTP 500/);
+  assert.equal(saved.cursor, "page2");
+  assert.equal(saved.done, false);
+  const resumed = setup([identity, { status: "ok", users: [{ pk: "2", username: "second" }], has_more: false }]);
+  await resumed.client.identify();
+  const users = await resumed.client.connections("followers", undefined, undefined, {
+    checkpoint: saved, onCheckpoint: state => { saved = structuredClone(state); }
+  });
+  assert.deepEqual([...users.keys()], ["1", "2"]);
+  assert.equal(new URL(resumed.calls[1].url).searchParams.get("max_id"), "page2");
+  assert.equal(saved.done, true);
+});
+test("completed checkpoint avoids refetching that list", async () => {
+  const { client, calls } = setup([identity]);
+  await client.identify();
+  const users = await client.connections("followers", undefined, undefined, {
+    checkpoint: { users: [{ id: "1", username: "friend" }], cursor: "", seen: [], done: true }
+  });
+  assert.equal(users.size, 1);
+  assert.equal(calls.length, 1);
+});

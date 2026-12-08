@@ -60,12 +60,14 @@
       account = { id: sessionId, username };
       return account;
     }
-    async function connections(kind, signal, progress) {
+    async function connections(kind, signal, progress, { checkpoint, onCheckpoint } = {}) {
       checkSession();
       if (!["followers", "following"].includes(kind)) throw new Error("Unsupported connection list.");
-      const users = new Map(), seen = new Set();
-      let cursor = "";
-      for (let page = 0; page < 10000; page++) {
+      const users = new Map((checkpoint?.users || []).map(user => [user.id, user]));
+      const seen = new Set(checkpoint?.seen || []);
+      if (checkpoint?.done) return users;
+      let cursor = checkpoint?.cursor || "";
+      for (let page = seen.size; page < 10000; page++) {
         const params = new URLSearchParams({ count: kind === "following" ? "100" : "50" });
         if (cursor) params.set("max_id", cursor);
         const data = await request("friendships/" + account.id + "/" + kind + "/?" + params, { signal });
@@ -79,16 +81,17 @@
           if (!userId || !/^[a-z0-9._]{1,30}$/.test(username)) throw new Error("Instagram returned an incomplete account entry.");
           users.set(userId, { id: userId, username });
         }
-        progress?.(kind, users.size);
         const next = data.next_max_id == null ? "" : String(data.next_max_id);
         if (!next) {
           if (data.has_more || data.more_available || (data.big_list && data.has_more !== false && data.more_available !== false)) {
             throw new Error("Instagram returned only part of the list. No comparison was made.");
           }
-          return users;
         }
-        if (seen.has(next)) throw new Error("Instagram repeated a page. No comparison was made.");
-        seen.add(next);
+        if (next && seen.has(next)) throw new Error("Instagram repeated a page. No comparison was made.");
+        if (next) seen.add(next);
+        await onCheckpoint?.({ users: [...users.values()], cursor: next, seen: [...seen], done: !next });
+        progress?.(kind, users.size);
+        if (!next) return users;
         cursor = next;
       }
       throw new Error("Connection list exceeded the scan limit. No comparison was made.");
@@ -103,7 +106,7 @@
       });
       if (data.friendship_status?.following !== false) throw new Error("Instagram did not confirm the unfollow. Check the profile before trying again.");
     }
-    return { identify, connections, unfollow };
+    return { identify, connections, unfollow, sessionAccountId: () => id(cookies("ds_user_id")) };
   }
   function compare(followers, following) {
     return [...following.values()].filter(user => !followers.has(user.id))

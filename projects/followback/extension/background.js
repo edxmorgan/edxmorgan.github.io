@@ -7,7 +7,7 @@ chrome.action.onClicked.addListener(async tab => {
   try {
     await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      files: ["api.js", "panel.js"]
+      files: ["api.js", "store.js", "panel.js"]
     });
   } catch (error) {
     console.error("Followback could not open. Reload Instagram and try again.", error);

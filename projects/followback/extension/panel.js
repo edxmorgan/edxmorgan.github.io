@@ -8,7 +8,7 @@
   const style = document.createElement("style");
   style.textContent = `
     *{box-sizing:border-box}section{height:100%;overflow:auto;background:#fff;color:#222;border:1px solid #ccc;border-radius:4px;padding:20px;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-    header,.controls,.filters,li,.pager{display:flex;gap:10px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:20px;margin:0}p{margin:12px 0;color:#666}
+    header,.controls,li,.pager{display:flex;gap:10px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:20px;margin:0}p{margin:12px 0;color:#666}
     button,input{font:inherit;font-size:13px;background:#fff;color:#222;border:1px solid #bbb;border-radius:3px;padding:5px 8px}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:hover{background:#f5f5f5}input{width:100%;margin:10px 0}a{color:inherit;text-underline-offset:3px}button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid #666;outline-offset:3px}
     ul{list-style:none;padding:0;margin:12px 0}li{padding:10px 0;border-bottom:1px solid #eee}li a{flex:1;min-width:150px;overflow-wrap:anywhere}.pager{font-size:12px}small{font-size:12px;color:#666}[hidden]{display:none!important}
   `;
@@ -24,21 +24,24 @@
   panel.setAttribute("aria-label", "Followback");
   const header = make("header", "", panel);
   make("h1", "Followback", header);
-  make("small", "1.0.3", header);
+  make("small", "1.1.0", header);
   const close = make("button", "Close", header);
-  make("p", "Uses your active Instagram session. Account lists stay in this tab.", panel);
+  make("p", "Connection lists are cached locally in this browser for up to 24 hours. No passwords or login cookies are stored.", panel);
   const controls = make("div", "", panel);
   controls.className = "controls";
   const scan = make("button", "Scan my account", controls);
+  const resume = make("button", "Resume scan", controls);
+  resume.hidden = true;
   const stop = make("button", "Stop", controls);
-  stop.disabled = true;
-  const status = make("p", "Scan your followers and following to compare.", panel);
+  const clear = make("button", "Clear cache", controls);
+  const status = make("p", "Loading local cache...", panel);
   status.setAttribute("role", "status");
   status.setAttribute("aria-live", "polite");
+  const freshness = make("p", "", panel);
   const results = make("div", "", panel);
   results.hidden = true;
   const count = make("p", "", results);
-  make("small", "Each Unfollow asks for confirmation and changes your Instagram account. Instagram may restrict requests; no automatic retries or bulk actions.", results);
+  make("small", "Cached results are a snapshot, not a live list. Each Unfollow changes your Instagram account and requires confirmation.", results);
   const search = make("input", "", results);
   search.type = "search";
   search.placeholder = "Search usernames";
@@ -49,12 +52,33 @@
   const previous = make("button", "Previous", pager);
   const pageLabel = make("span", "", pager);
   const next = make("button", "Next", pager);
-  let controller = null, users = [], page = 0, busy = false, client = null;
-  const removed = new Set();
+  const store = FollowbackCache.createStore(chrome.storage.local);
+  const newClient = () => FollowbackSession.createClient({ fetcher: fetch.bind(globalThis), cookie: () => document.cookie });
+  let client = newClient(), record = null, controller = null, page = 0, busy = true;
+  const accountId = client.sessionAccountId();
   const PAGE_SIZE = 25;
+  function checkAccount() {
+    if (!accountId || client.sessionAccountId() !== accountId) throw new Error("Instagram account changed or logged out. Close and reopen Followback.");
+  }
+  async function locked(work) {
+    checkAccount();
+    return navigator.locks.request("followback-" + accountId, { ifAvailable: true }, lock => {
+      if (!lock) throw new Error("Followback is working in another tab. Stop that scan first.");
+      return work();
+    });
+  }
   function render() {
+    scan.disabled = resume.disabled = clear.disabled = busy || !record;
+    stop.disabled = !busy || !controller;
+    scan.textContent = record?.snapshot || record?.pending ? "Refresh from start" : "Scan my account";
+    resume.hidden = !store.resumable(record?.pending);
+    results.hidden = !record?.snapshot;
+    if (!record?.snapshot) { freshness.textContent = ""; return; }
+    const snapshot = record.snapshot;
+    freshness.textContent = "Cached scan: " + new Date(snapshot.completedAt).toLocaleString() + ". Refresh to check changes.";
+    const removed = new Set(snapshot.removedIds);
     const query = search.value.trim().replace(/^@/, "").toLowerCase();
-    const filtered = users.filter(user => user.username.includes(query));
+    const filtered = snapshot.users.filter(user => user.username.includes(query));
     const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
     page = Math.min(page, pages - 1);
     list.replaceChildren();
@@ -66,66 +90,111 @@
       link.rel = "noopener noreferrer";
       const button = make("button", removed.has(user.id) ? "Unfollowed" : "Unfollow", row);
       button.disabled = busy || removed.has(user.id);
-      button.addEventListener("click", async () => {
-        if (busy || !confirm("Unfollow @" + user.username + " on Instagram?")) return;
-        busy = true;
-        scan.disabled = true;
-        render();
-        try {
-          await client.unfollow(user);
-          removed.add(user.id);
-          status.textContent = "Unfollowed @" + user.username + ".";
-        } catch (error) {
-          status.textContent = error.message;
-        } finally {
-          busy = false;
-          scan.disabled = false;
-          render();
-        }
-      });
+      button.addEventListener("click", () => unfollow(user));
     }
-    if (!filtered.length) make("li", users.length ? "No matching usernames." : "Everyone you follow appears in your followers list.", list);
-    count.textContent = users.length + " not following back · " + removed.size + " unfollowed";
+    if (!filtered.length) make("li", snapshot.users.length ? "No matching usernames." : "Everyone you follow appears in this followers snapshot.", list);
+    count.textContent = snapshot.users.length + " not following back · " + removed.size + " unfollowed";
     pageLabel.textContent = (page + 1) + " / " + pages;
     previous.disabled = page === 0;
     next.disabled = page + 1 >= pages;
   }
-  scan.addEventListener("click", async () => {
+  async function unfollow(user) {
+    if (busy || !confirm("Unfollow @" + user.username + " on Instagram?")) return;
+    busy = true;
+    render();
+    try {
+      await locked(async () => {
+        record = await store.load(accountId);
+        if (!record.snapshot?.users.some(item => item.id === user.id)) throw new Error("This snapshot changed. Review the latest list.");
+        if (record.snapshot.removedIds.includes(user.id)) throw new Error("Already unfollowed in this cache.");
+        await client.identify();
+        await client.unfollow(user);
+        record.snapshot.removedIds.push(user.id);
+        status.textContent = "Unfollowed @" + user.username + ".";
+        try { await store.save(record); }
+        catch (_) { status.textContent += " Could not save this action to the cache. Check the profile before retrying."; }
+      });
+    } catch (error) { status.textContent = error.message; }
+    finally { busy = false; render(); }
+  }
+  async function run(shouldResume) {
     if (busy) return;
     busy = true;
-    scan.disabled = true;
-    stop.disabled = false;
-    results.hidden = true;
-    users = [];
-    removed.clear();
     controller = new AbortController();
-    client = FollowbackSession.createClient({ fetcher: fetch.bind(globalThis), cookie: () => document.cookie });
-    const progress = (kind, size) => { status.textContent = "Reading " + kind + ": " + size + " accounts..."; };
+    render();
     try {
-      const account = await client.identify(controller.signal);
-      const label = account.username ? "@" + account.username : "Your signed-in account";
-      status.textContent = "Scanning " + label + "...";
-      const followers = await client.connections("followers", controller.signal, progress);
-      const following = await client.connections("following", controller.signal, progress);
-      users = FollowbackSession.compare(followers, following);
-      page = 0;
-      search.value = "";
-      results.hidden = false;
-      status.textContent = label + " · " + followers.size + " followers · " + following.size + " following. Results reflect this scan.";
-      render();
+      await locked(async () => {
+        record = await store.load(accountId);
+        if (shouldResume && !store.resumable(record.pending)) throw new Error("The paused scan expired. Start a fresh scan.");
+        client = newClient();
+        const account = await client.identify(controller.signal);
+        checkAccount();
+        if (!shouldResume) {
+          record.pending = { startedAt: Date.now(), followers: null, following: null };
+          await store.save(record);
+        }
+        const pending = record.pending;
+        const label = account.username ? "@" + account.username : "Your signed-in account";
+        const progress = (kind, size) => { status.textContent = "Reading " + kind + ": " + size + " accounts. Progress saved."; };
+        status.textContent = shouldResume ? "Resuming saved scan..." : "Starting a fresh scan...";
+        const read = kind => client.connections(kind, controller.signal, progress, {
+          checkpoint: pending[kind],
+          onCheckpoint: async checkpoint => {
+            checkAccount();
+            pending[kind] = checkpoint;
+            await store.save(record);
+          }
+        });
+        const followers = await read("followers");
+        const following = await read("following");
+        if (controller.signal.aborted) throw new DOMException("Stopped.", "AbortError");
+        record.snapshot = {
+          users: FollowbackSession.compare(followers, following), removedIds: [],
+          followersCount: followers.size, followingCount: following.size,
+          startedAt: pending.startedAt, completedAt: Date.now()
+        };
+        record.pending = null;
+        await store.save(record);
+        page = 0;
+        search.value = "";
+        status.textContent = label + " · " + followers.size + " followers · " + following.size + " following. Scan saved.";
+      });
     } catch (error) {
-      status.textContent = error.name === "AbortError" ? "Scan stopped. No partial comparison is shown." : error.message;
-    } finally {
-      busy = false;
-      scan.disabled = false;
-      stop.disabled = true;
-      render();
-    }
-  });
+      status.textContent = error.name === "AbortError" ? "Scan paused. Resume uses the last saved page." : error.message;
+      if (record?.pending) status.textContent += " Saved progress can be resumed for one hour.";
+    } finally { busy = false; controller = null; render(); }
+  }
+  scan.addEventListener("click", () => run(false));
+  resume.addEventListener("click", () => run(true));
   stop.addEventListener("click", () => controller?.abort());
+  clear.addEventListener("click", async () => {
+    if (busy) return;
+    busy = true;
+    render();
+    try {
+      await locked(async () => {
+        await store.clear(accountId);
+        record = { version: 1, accountId, snapshot: null, pending: null };
+        list.replaceChildren();
+        status.textContent = "This account's cached results and saved scan are cleared.";
+      });
+    } catch (error) { status.textContent = error.message; }
+    finally { busy = false; render(); }
+  });
   close.addEventListener("click", () => { controller?.abort(); host.remove(); });
   search.addEventListener("input", () => { page = 0; render(); });
   previous.addEventListener("click", () => { page--; render(); });
   next.addEventListener("click", () => { page++; render(); });
   document.documentElement.append(host);
+  render();
+  (async () => {
+    try {
+      checkAccount();
+      record = await store.load(accountId);
+      checkAccount();
+      status.textContent = record.snapshot ? "Loaded cached results without contacting Instagram." : "Scan your account to compare connections.";
+      if (record.pending) status.textContent += " A paused scan is available.";
+    } catch (error) { status.textContent = error.message; }
+    finally { busy = false; render(); }
+  })();
 })();
