@@ -29,7 +29,7 @@
   panel.setAttribute("aria-label", "Followback");
   const header = make("header", "", panel);
   make("h1", "Followback", header);
-  make("small", "1.3.1", header);
+  make("small", "1.3.2", header);
   const close = make("button", "Close", header);
   const controls = make("div", "", panel);
   controls.className = "controls";
@@ -220,6 +220,7 @@
     photoPending = user.id;
     attemptedPhotos.add(user.id);
     photoErrors.delete(user.id);
+    if (image.dataset.account === user.id) image.removeAttribute("src");
     render();
     try {
       client.bindAccount(accountId);

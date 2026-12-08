@@ -239,15 +239,23 @@
     }
     async function profile(user, signal) {
       checkSession();
+      if (!id(user.id)) throw new Error("Invalid profile account.");
       const params = new URLSearchParams({ count: "12", query: user.username, search_surface: "follow_list_page" });
       const data = await request("friendships/" + account.id + "/following/?" + params, { signal });
-      const profile = data.users?.find(profile => String(profile.pk || profile.id) === user.id);
-      if (!profile) {
-        throw new Error("This account was not found in your following search. Open the profile or refresh the scan.");
+      let profile = data.users?.find(profile => String(profile.pk || profile.id) === user.id);
+      const picture = value => photoUrl(value?.hd_profile_pic_url_info?.url || value?.profile_pic_url_hd || value?.profile_pic_url);
+      // Following search can omit accounts; numeric IDs remain stable across renames.
+      if (!profile || !picture(profile)) {
+        const details = await request("users/" + user.id + "/info/", { signal });
+        if (String(details.user?.pk || details.user?.id) !== user.id) {
+          throw new Error("Instagram returned a different profile. Open the profile or refresh the scan.");
+        }
+        profile = details.user;
       }
       return {
         ...user, fullName: String(profile.full_name || ""),
-        photoUrl: photoUrl(profile.profile_pic_url_hd || profile.profile_pic_url)
+        username: /^[a-z0-9._]{1,30}$/i.test(profile.username || "") ? profile.username.toLowerCase() : user.username,
+        photoUrl: picture(profile)
       };
     }
     return { identify, bindAccount, connections, unfollow, profile, sessionAccountId: () => id(cookies("ds_user_id")) };

@@ -223,7 +223,25 @@ test("retains profile pictures and names, and enriches an older cached account",
 test("rejects non-Instagram picture URLs and mismatched profile identities", async () => {
   const { photoUrl } = require("./api.js");
   for (const value of ["javascript:alert(1)", "https://cdninstagram.com.evil.test/a", "http://scontent.cdninstagram.com/a", "https://evil.test/a"]) assert.equal(photoUrl(value), "");
-  const { client } = setup([identity, { status: "ok", users: [{ id: "999" }] }]);
+  const { client } = setup([identity, { status: "ok", users: [{ id: "999" }] }, { status: "ok", user: { pk: "999" } }]);
   await client.identify();
-  await assert.rejects(client.profile({ id: "1", username: "friend" }), /not found/);
+  await assert.rejects(client.profile({ id: "1", username: "friend" }), /different profile/);
+});
+test("missing following search result falls back to the exact numeric profile", async () => {
+  const { client, calls } = setup([{ status: "ok", users: [] }, {
+    status: "ok", user: { pk: "1", username: "renamed", full_name: "Friend", hd_profile_pic_url_info: { url: "https://scontent.cdninstagram.com/new.jpg" } }
+  }]);
+  client.bindAccount("100");
+  const result = await client.profile({ id: "1", username: "friend" });
+  assert.equal(result.photoUrl, "https://scontent.cdninstagram.com/new.jpg");
+  assert.equal(result.username, "renamed");
+  assert.match(calls[1].url, /users\/1\/info\//);
+  assert(calls.every(call => call.method === "GET"));
+});
+test("photo rate limits stop further requests without retries", async () => {
+  const { client, calls } = setup([{ status: "ok", users: [] }, { http: 429 }]);
+  client.bindAccount("100");
+  await assert.rejects(client.profile({ id: "1", username: "friend" }), /restricted/);
+  await assert.rejects(client.profile({ id: "1", username: "friend" }), /Requests stopped/);
+  assert.equal(calls.length, 2);
 });
