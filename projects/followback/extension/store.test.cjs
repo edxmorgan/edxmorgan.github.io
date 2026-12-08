@@ -1,6 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { createStore, CACHE_AGE, RESUME_AGE } = require("./store.js");
+const { prepareReview, nextReviewUser } = require("./store.js");
 function fixture() {
   let now = 10 * CACHE_AGE;
   const data = {};
@@ -45,4 +46,29 @@ test("discards unknown cache versions and wrong account keys", async () => {
   f.data["followback.v1.200"] = { version: 1, accountId: "100", snapshot: { completedAt: f.now() } };
   await f.store.load("100");
   assert.deepEqual(f.data, {});
+});
+test("shuffles once, preserves the queue, and excludes decided accounts", () => {
+  const snapshot = { users: [{id:"1"},{id:"2"},{id:"3"}], removedIds: [] };
+  const review = prepareReview(snapshot, () => 0);
+  assert.deepEqual(review.order, ["2","3","1"]);
+  const order = [...review.order];
+  prepareReview(snapshot, () => { throw new Error("Existing queue must not reshuffle"); });
+  assert.deepEqual(snapshot.review.order, order);
+  assert.equal(nextReviewUser(snapshot).id, "2");
+  snapshot.review.keptIds.push("2");
+  assert.equal(nextReviewUser(snapshot).id, "3");
+  snapshot.removedIds.push("3");
+  assert.equal(nextReviewUser(snapshot).id, "1");
+  snapshot.review.keptIds.push("1");
+  assert.equal(nextReviewUser(snapshot), null);
+});
+test("review queue survives storage and can revisit kept accounts without reviving unfollows", async () => {
+  const f = fixture();
+  const snapshot = { completedAt:f.now(), users:[{id:"1"},{id:"2"}], removedIds:["1"], review:{order:["1","2"],keptIds:["2"]} };
+  await f.store.save({accountId:"100",snapshot,pending:null});
+  const saved = (await f.store.load("100")).snapshot;
+  assert.equal(nextReviewUser(saved), null);
+  saved.review = null;
+  prepareReview(saved);
+  assert.equal(nextReviewUser(saved).id, "2");
 });

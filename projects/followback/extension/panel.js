@@ -1,8 +1,8 @@
 (function () {
   "use strict";
-  if (!globalThis.FollowbackSession?.createClient || !globalThis.FollowbackCache?.createStore ||
-      !globalThis.chrome?.storage?.local) {
-    alert("Followback needs an extension reload. Open chrome://extensions, click Reload on Followback, then refresh Instagram. Approve the storage permission if prompted.");
+  const Session = globalThis.FollowbackSession, Cache = globalThis.FollowbackCache;
+  if (!Session?.createClient || !Cache?.nextReviewUser || !globalThis.chrome?.storage?.local) {
+    alert("Reload Followback in chrome://extensions, then refresh Instagram.");
     return;
   }
   if (document.getElementById("followback-session-panel")) return;
@@ -13,9 +13,9 @@
   const style = document.createElement("style");
   style.textContent = `
     *{box-sizing:border-box}section{height:100%;overflow:auto;background:#fff;color:#222;border:1px solid #ccc;border-radius:4px;padding:20px;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-    header,.controls,li,.pager{display:flex;gap:10px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:20px;margin:0}p{margin:12px 0;color:#666}
-    button,input{font:inherit;font-size:13px;background:#fff;color:#222;border:1px solid #bbb;border-radius:3px;padding:5px 8px}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:hover{background:#f5f5f5}input{width:100%;margin:10px 0}a{color:inherit;text-underline-offset:3px}button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid #666;outline-offset:3px}
-    ul{list-style:none;padding:0;margin:12px 0}li{padding:10px 0;border-bottom:1px solid #eee}li a{flex:1;min-width:150px;overflow-wrap:anywhere}.row-status{flex-basis:100%;font-size:12px;color:#666}.pager{font-size:12px}small{font-size:12px;color:#666}[hidden]{display:none!important}
+    header,.controls,.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:20px;margin:0}h2{font-size:18px;margin:12px 0 4px;font-weight:500;overflow-wrap:anywhere}p{margin:10px 0;color:#666}
+    button{font:inherit;font-size:13px;background:#fff;color:#222;border:1px solid #bbb;border-radius:3px;padding:6px 10px;cursor:pointer}button:disabled{opacity:.45;cursor:default}button:hover{background:#f5f5f5}a{color:inherit;text-underline-offset:3px}button:focus-visible,a:focus-visible{outline:2px solid #666;outline-offset:3px}
+    .review{text-align:center;margin:16px 0}.photo{width:min(260px,100%);aspect-ratio:1;margin:auto;background:#f5f5f5;display:grid;place-items:center;border-radius:4px;overflow:hidden}.photo img{width:100%;height:100%;object-fit:cover}.photo span{font-size:13px;color:#666}.actions{margin-top:14px;flex-wrap:nowrap}.actions button{flex:1;min-height:46px;font-size:15px}.actions .unfollow{color:#a02323;border-color:#d4a1a1}.message{font-size:13px;overflow-wrap:anywhere}.muted{font-size:12px;color:#666}.full-name{min-height:21px;overflow-wrap:anywhere}.tools{text-align:center;margin-top:12px}[hidden]{display:none!important}
   `;
   const make = (tag, text, parent) => {
     const element = document.createElement(tag);
@@ -29,9 +29,8 @@
   panel.setAttribute("aria-label", "Followback");
   const header = make("header", "", panel);
   make("h1", "Followback", header);
-  make("small", "1.2.0", header);
+  make("small", "1.3.0", header);
   const close = make("button", "Close", header);
-  make("p", "Connection lists are cached locally in this browser for up to 24 hours. No passwords or login cookies are stored.", panel);
   const controls = make("div", "", panel);
   controls.className = "controls";
   const scan = make("button", "Scan my account", controls);
@@ -40,33 +39,52 @@
   const stop = make("button", "Stop", controls);
   const clear = make("button", "Clear cache", controls);
   const status = make("p", "Loading local cache...", panel);
+  status.className = "message";
   status.setAttribute("role", "status");
   status.setAttribute("aria-live", "polite");
   const freshness = make("p", "", panel);
+  freshness.className = "muted";
   const results = make("div", "", panel);
   results.hidden = true;
   const count = make("p", "", results);
-  make("small", "Cached results are a snapshot. Clicking Unfollow changes your Instagram account immediately.", results);
-  const search = make("input", "", results);
-  search.type = "search";
-  search.placeholder = "Search usernames";
-  search.setAttribute("aria-label", "Search usernames");
-  const list = make("ul", "", results);
-  const pager = make("div", "", results);
-  pager.className = "pager";
-  const previous = make("button", "Previous", pager);
-  const pageLabel = make("span", "", pager);
-  const next = make("button", "Next", pager);
-  const store = globalThis.FollowbackCache.createStore(chrome.storage.local);
-  const newClient = () => globalThis.FollowbackSession.createClient({
+  count.className = "muted";
+  const review = make("div", "", results);
+  review.className = "review";
+  const frame = make("div", "", review);
+  frame.className = "photo";
+  const image = make("img", "", frame);
+  image.width = image.height = 260;
+  image.referrerPolicy = "no-referrer";
+  const fallback = make("span", "Loading photo...", frame);
+  const nameHeading = make("h2", "", review);
+  const profileLink = make("a", "", nameHeading);
+  profileLink.target = "_blank";
+  profileLink.rel = "noopener noreferrer";
+  const fullName = make("p", "", review);
+  fullName.className = "full-name";
+  const message = make("p", "", review);
+  message.className = "message";
+  const photoRetry = make("button", "Reload photo", review);
+  const actions = make("div", "", review);
+  actions.className = "actions";
+  const keep = make("button", "Keep", actions);
+  const unfollow = make("button", "Unfollow", actions);
+  unfollow.className = "unfollow";
+  const finished = make("p", "All accounts reviewed.", results);
+  const tools = make("div", "", results);
+  tools.className = "tools";
+  const revisit = make("button", "Review kept accounts", tools);
+  const store = Cache.createStore(chrome.storage.local);
+  const newClient = () => Session.createClient({
     fetcher: fetch.bind(globalThis), cookie: () => document.cookie,
-    native: () => globalThis.FollowbackSession.nativeConfig(document, fetch.bind(globalThis),
+    native: () => Session.nativeConfig(document, fetch.bind(globalThis),
       performance.getEntriesByType("resource").map(resource => resource.name)),
     claim: () => { try { return sessionStorage.getItem("www-claim-v2") || ""; } catch (_) { return ""; } }
   });
-  let client = newClient(), record = null, controller = null, page = 0, busy = true, operation = null;
+  let client = newClient(), record = null, controller = null, busy = true;
+  let current = null, operation = null, photoPending = null, cooldownUntil = 0;
+  const attemptedPhotos = new Set(), photoErrors = new Map(), sessionRemoved = new Set();
   const accountId = client.sessionAccountId();
-  const PAGE_SIZE = 25;
   function checkAccount() {
     if (!accountId || client.sessionAccountId() !== accountId) throw new Error("Instagram account changed or logged out. Close and reopen Followback.");
   }
@@ -77,69 +95,128 @@
       return work();
     });
   }
+  function mergeRemoved() {
+    if (record?.snapshot) record.snapshot.removedIds = [...new Set([...(record.snapshot.removedIds || []), ...sessionRemoved])];
+  }
+  function settle() {
+    busy = false;
+    cooldownUntil = Date.now() + 650;
+    render();
+    setTimeout(() => { if (host.isConnected) render(); }, 660);
+  }
   function render() {
-    scan.disabled = resume.disabled = clear.disabled = busy || !record;
+    scan.disabled = resume.disabled = clear.disabled = busy || !record || !!photoPending;
     stop.disabled = !busy || !controller;
     scan.textContent = record?.snapshot || record?.pending ? "Refresh from start" : "Scan my account";
     resume.hidden = !store.resumable(record?.pending);
     results.hidden = !record?.snapshot;
-    if (!record?.snapshot) { freshness.textContent = ""; return; }
+    if (!record?.snapshot) { freshness.textContent = ""; current = null; return; }
+    mergeRemoved();
     const snapshot = record.snapshot;
-    freshness.textContent = "Cached scan: " + new Date(snapshot.completedAt).toLocaleString() + ". Refresh to check changes.";
+    const queue = Cache.prepareReview(snapshot);
+    current = Cache.nextReviewUser(snapshot);
     const removed = new Set(snapshot.removedIds);
-    const query = search.value.trim().replace(/^@/, "").toLowerCase();
-    const filtered = snapshot.users.filter(user => user.username.includes(query));
-    const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-    page = Math.min(page, pages - 1);
-    list.replaceChildren();
-    for (const user of filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)) {
-      const row = make("li", "", list);
-      const link = make("a", "@" + user.username, row);
-      link.href = "https://www.instagram.com/" + encodeURIComponent(user.username) + "/";
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      const pending = operation?.id === user.id && operation.pending;
-      const button = make("button", removed.has(user.id) ? "Unfollowed" : pending ? "Unfollowing..." : "Unfollow", row);
-      button.disabled = busy || removed.has(user.id);
-      button.addEventListener("click", () => unfollow(user));
-      if (operation?.id === user.id) {
-        const message = make("span", operation.message, row);
-        message.className = "row-status";
-        message.setAttribute("role", operation.error ? "alert" : "status");
-      }
+    const kept = new Set(queue.keptIds.filter(id => !removed.has(id)));
+    const remaining = snapshot.users.filter(user => !removed.has(user.id) && !kept.has(user.id)).length;
+    count.textContent = remaining + " remaining · " + kept.size + " kept · " + removed.size + " unfollowed";
+    freshness.textContent = "Scan: " + new Date(snapshot.completedAt).toLocaleString() + ". Saved in this browser.";
+    review.hidden = !current;
+    finished.hidden = !!current;
+    revisit.hidden = !kept.size;
+    revisit.disabled = busy || !!photoPending;
+    if (!current) return;
+    const user = current;
+    profileLink.textContent = "@" + user.username;
+    profileLink.href = "https://www.instagram.com/" + encodeURIComponent(user.username) + "/";
+    fullName.textContent = user.fullName || "";
+    image.alt = "Profile picture of @" + user.username;
+    const url = Session.photoUrl(user.photoUrl);
+    if (image.dataset.account !== user.id || image.getAttribute("src") !== url) {
+      image.dataset.account = user.id;
+      image.hidden = true;
+      fallback.hidden = false;
+      fallback.textContent = url ? "Loading photo..." : "Photo unavailable";
+      image.onload = () => {
+        if (current?.id !== user.id) return;
+        image.hidden = false; fallback.hidden = true;
+      };
+      image.onerror = () => {
+        if (current?.id !== user.id) return;
+        photoErrors.set(user.id, "Photo unavailable. Reload it or open the profile.");
+        image.hidden = true; fallback.hidden = false;
+        fallback.textContent = "Photo unavailable";
+        photoRetry.hidden = false;
+      };
+      if (url) image.src = url; else image.removeAttribute("src");
     }
-    if (!filtered.length) make("li", snapshot.users.length ? "No matching usernames." : "Everyone you follow appears in this followers snapshot.", list);
-    count.textContent = snapshot.users.length + " not following back · " + removed.size + " unfollowed";
-    pageLabel.textContent = (page + 1) + " / " + pages;
-    previous.disabled = page === 0;
-    next.disabled = page + 1 >= pages;
+    const isLoading = photoPending === user.id;
+    keep.disabled = unfollow.disabled = busy || !!photoPending || Date.now() < cooldownUntil;
+    unfollow.textContent = busy && operation?.id === user.id && operation.pending ? "Unfollowing..." : "Unfollow";
+    message.textContent = operation?.id === user.id ? operation.message : isLoading ? "Loading profile..." : photoErrors.get(user.id) || "";
+    message.setAttribute("role", operation?.id === user.id && operation.error ? "alert" : "status");
+    photoRetry.hidden = !!url && !photoErrors.has(user.id);
+    photoRetry.disabled = busy || !!photoPending;
+    if (!url && !attemptedPhotos.has(user.id) && !busy && !photoPending) queueMicrotask(() => loadPhoto(user));
   }
-  async function unfollow(user) {
-    if (busy) return;
+  async function loadPhoto(user) {
+    if (busy || photoPending || current?.id !== user.id) return;
+    photoPending = user.id;
+    attemptedPhotos.add(user.id);
+    photoErrors.delete(user.id);
+    render();
+    try {
+      client.bindAccount(accountId);
+      const details = await client.profile(user);
+      if (!details.photoUrl) throw new Error("No profile picture is available. Open the profile to check.");
+      await locked(async () => {
+        record = await store.load(accountId);
+        const saved = record.snapshot?.users.find(item => item.id === user.id);
+        if (saved) {
+          Object.assign(saved, details);
+          mergeRemoved();
+          await store.save(record);
+        }
+      });
+    } catch (error) { photoErrors.set(user.id, error.message); }
+    finally { photoPending = null; if (host.isConnected) render(); }
+  }
+  async function decide(kind) {
+    if (busy || photoPending || !current || Date.now() < cooldownUntil) return;
+    const user = current;
     busy = true;
-    operation = { id: user.id, pending: true, message: "Preparing Instagram's native unfollow request..." };
+    operation = { id: user.id, pending: true, message: kind === "keep" ? "Saving..." : "Preparing Instagram's native unfollow request..." };
     render();
     try {
       await locked(async () => {
         record = await store.load(accountId);
-        if (!record.snapshot?.users.some(item => item.id === user.id)) throw new Error("This snapshot changed. Review the latest list.");
-        if (record.snapshot.removedIds.includes(user.id)) throw new Error("Already unfollowed in this cache.");
-        client.bindAccount(accountId);
-        await client.unfollow(user);
-        record.snapshot.removedIds.push(user.id);
-        operation = { id: user.id, message: "Instagram confirmed this unfollow." };
-        status.textContent = "Unfollowed @" + user.username + ".";
-        try { await store.save(record); }
-        catch (_) { status.textContent += " Could not save this action to the cache. Check the profile before retrying."; }
+        mergeRemoved();
+        if (Cache.nextReviewUser(record.snapshot)?.id !== user.id) throw new Error("The review changed in another tab. Review this account again.");
+        if (kind === "keep") {
+          record.snapshot.review.keptIds.push(user.id);
+          try { await store.save(record); }
+          catch (error) {
+            record.snapshot.review.keptIds = record.snapshot.review.keptIds.filter(id => id !== user.id);
+            throw error;
+          }
+          status.textContent = "Kept @" + user.username + ".";
+        } else {
+          client.bindAccount(accountId);
+          await client.unfollow(user);
+          sessionRemoved.add(user.id);
+          mergeRemoved();
+          status.textContent = "Unfollowed @" + user.username + ".";
+          try { await store.save(record); }
+          catch (_) { status.textContent += " Could not save the cache; check this profile before retrying."; }
+        }
+        operation = null;
       });
     } catch (error) {
       operation = { id: user.id, error: true, message: error.message };
       status.textContent = error.message;
-    }
-    finally { busy = false; render(); }
+    } finally { settle(); }
   }
   async function run(shouldResume) {
-    if (busy) return;
+    if (busy || photoPending) return;
     busy = true;
     operation = null;
     controller = new AbortController();
@@ -156,30 +233,25 @@
           await store.save(record);
         }
         const pending = record.pending;
-        const label = account.username ? "@" + account.username : "Your signed-in account";
         const progress = (kind, size) => { status.textContent = "Reading " + kind + ": " + size + " accounts. Progress saved."; };
         status.textContent = shouldResume ? "Resuming saved scan..." : "Starting a fresh scan...";
         const read = kind => client.connections(kind, controller.signal, progress, {
           checkpoint: pending[kind],
-          onCheckpoint: async checkpoint => {
-            checkAccount();
-            pending[kind] = checkpoint;
-            await store.save(record);
-          }
+          onCheckpoint: async checkpoint => { checkAccount(); pending[kind] = checkpoint; await store.save(record); }
         });
         const followers = await read("followers");
         const following = await read("following");
         if (controller.signal.aborted) throw new DOMException("Stopped.", "AbortError");
         record.snapshot = {
-          users: FollowbackSession.compare(followers, following), removedIds: [],
+          users: Session.compare(followers, following), removedIds: [],
           followersCount: followers.size, followingCount: following.size,
           startedAt: pending.startedAt, completedAt: Date.now()
         };
+        Cache.prepareReview(record.snapshot);
         record.pending = null;
         await store.save(record);
-        page = 0;
-        search.value = "";
-        status.textContent = label + " · " + followers.size + " followers · " + following.size + " following. Scan saved.";
+        attemptedPhotos.clear();
+        status.textContent = (account.username ? "@" + account.username : "Your signed-in account") + " · " + followers.size + " followers · " + following.size + " following.";
       });
     } catch (error) {
       status.textContent = error.name === "AbortError" ? "Scan paused. Resume uses the last saved page." : error.message;
@@ -189,32 +261,48 @@
   scan.addEventListener("click", () => run(false));
   resume.addEventListener("click", () => run(true));
   stop.addEventListener("click", () => controller?.abort());
+  keep.addEventListener("click", () => decide("keep"));
+  unfollow.addEventListener("click", () => decide("unfollow"));
+  photoRetry.addEventListener("click", () => { if (current) loadPhoto(current); });
+  revisit.addEventListener("click", async () => {
+    if (busy || photoPending) return;
+    busy = true; render();
+    try {
+      await locked(async () => {
+        record = await store.load(accountId); mergeRemoved();
+        record.snapshot.review = null;
+        Cache.prepareReview(record.snapshot);
+        await store.save(record);
+        operation = null;
+        status.textContent = "Kept accounts are back in the review queue.";
+      });
+    } catch (error) { status.textContent = error.message; }
+    finally { settle(); }
+  });
   clear.addEventListener("click", async () => {
-    if (busy) return;
-    busy = true;
-    render();
+    if (busy || photoPending) return;
+    busy = true; render();
     try {
       await locked(async () => {
         await store.clear(accountId);
         record = { version: 1, accountId, snapshot: null, pending: null };
-        list.replaceChildren();
+        sessionRemoved.clear();
         status.textContent = "This account's cached results and saved scan are cleared.";
       });
     } catch (error) { status.textContent = error.message; }
     finally { busy = false; render(); }
   });
   close.addEventListener("click", () => { controller?.abort(); host.remove(); });
-  search.addEventListener("input", () => { page = 0; render(); });
-  previous.addEventListener("click", () => { page--; render(); });
-  next.addEventListener("click", () => { page++; render(); });
   document.documentElement.append(host);
   render();
   (async () => {
     try {
+      await locked(async () => {
+        record = await store.load(accountId);
+        if (record.snapshot) { Cache.prepareReview(record.snapshot); await store.save(record); }
+      });
       checkAccount();
-      record = await store.load(accountId);
-      checkAccount();
-      status.textContent = record.snapshot ? "Loaded cached results without contacting Instagram." : "Scan your account to compare connections.";
+      status.textContent = record.snapshot ? "Reviewing cached results." : "Scan your account to compare connections.";
       if (record.pending) status.textContent += " A paused scan is available.";
     } catch (error) { status.textContent = error.message; }
     finally { busy = false; render(); }

@@ -1,6 +1,13 @@
 (function (root) {
   "use strict";
   const operationIds = new WeakMap();
+  function photoUrl(value) {
+    try {
+      const url = new URL(value);
+      return url.protocol === "https:" && !url.username && !url.password &&
+        /(^|\.)(cdninstagram\.com|fbcdn\.net)$/.test(url.hostname) ? url.href : "";
+    } catch (_) { return ""; }
+  }
   function operationId(source) {
     const marker = '__d("usePolarisUnfollowMutation_instagramRelayOperation"';
     const start = source.indexOf(marker);
@@ -152,7 +159,10 @@
           const userId = id(user.pk || user.id);
           const username = String(user.username || "").toLowerCase();
           if (!userId || !/^[a-z0-9._]{1,30}$/.test(username)) throw new Error("Instagram returned an incomplete account entry.");
-          users.set(userId, { id: userId, username });
+          users.set(userId, {
+            id: userId, username, fullName: String(user.full_name || ""),
+            photoUrl: photoUrl(user.profile_pic_url_hd || user.profile_pic_url)
+          });
         }
         const next = data.next_max_id == null ? "" : String(data.next_max_id);
         if (!next) {
@@ -194,13 +204,26 @@
         throw new Error("Instagram did not confirm the unfollow. Check the profile before trying again.");
       }
     }
-    return { identify, bindAccount, connections, unfollow, sessionAccountId: () => id(cookies("ds_user_id")) };
+    async function profile(user, signal) {
+      checkSession();
+      const params = new URLSearchParams({ count: "12", query: user.username, search_surface: "follow_list_page" });
+      const data = await request("friendships/" + account.id + "/following/?" + params, { signal });
+      const profile = data.users?.find(profile => String(profile.pk || profile.id) === user.id);
+      if (!profile) {
+        throw new Error("This account was not found in your following search. Open the profile or refresh the scan.");
+      }
+      return {
+        ...user, fullName: String(profile.full_name || ""),
+        photoUrl: photoUrl(profile.profile_pic_url_hd || profile.profile_pic_url)
+      };
+    }
+    return { identify, bindAccount, connections, unfollow, profile, sessionAccountId: () => id(cookies("ds_user_id")) };
   }
   function compare(followers, following) {
     return [...following.values()].filter(user => !followers.has(user.id))
       .sort((a, b) => a.username.localeCompare(b.username));
   }
-  const api = { createClient, compare, nativeConfig, operationId };
+  const api = { createClient, compare, nativeConfig, operationId, photoUrl };
   root.FollowbackSession = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(globalThis);

@@ -47,7 +47,7 @@ test("identifies self, paginates completely, and compares numeric IDs", async ()
   await client.identify();
   const followers = await client.connections("followers");
   const following = await client.connections("following");
-  assert.deepEqual(compare(followers, following), [{ id: "3", username: "nonmutual" }]);
+  assert.deepEqual(compare(followers, following), [{ id: "3", username: "nonmutual", fullName: "", photoUrl: "" }]);
   assert.match(calls[2].url, /max_id=page2/);
   assert.equal(new URL(calls[1].url).searchParams.get("count"), "50");
   assert.equal(new URL(calls[3].url).searchParams.get("count"), "100");
@@ -181,4 +181,22 @@ test("refuses missing native session metadata before any mutation", async () => 
   client.bindAccount("100");
   await assert.rejects(client.unfollow({ id: "123" }), /did not confirm/);
   assert.equal(calls.length, 1);
+});
+test("retains profile pictures and names, and enriches an older cached account", async () => {
+  const { client } = setup([identity,
+    { status: "ok", users: [{ pk: "1", username: "friend", full_name: "Friend Name", profile_pic_url: "https://scontent.cdninstagram.com/photo.jpg" }] },
+    { status: "ok", users: [{ id: "1", username: "friend", full_name: "Friend Name", profile_pic_url_hd: "https://scontent.cdninstagram.com/large.jpg" }] }
+  ]);
+  await client.identify();
+  const user = (await client.connections("following")).get("1");
+  assert.equal(user.fullName, "Friend Name");
+  assert.equal(user.photoUrl, "https://scontent.cdninstagram.com/photo.jpg");
+  assert.equal((await client.profile({ id: "1", username: "friend" })).photoUrl, "https://scontent.cdninstagram.com/large.jpg");
+});
+test("rejects non-Instagram picture URLs and mismatched profile identities", async () => {
+  const { photoUrl } = require("./api.js");
+  for (const value of ["javascript:alert(1)", "https://cdninstagram.com.evil.test/a", "http://scontent.cdninstagram.com/a", "https://evil.test/a"]) assert.equal(photoUrl(value), "");
+  const { client } = setup([identity, { status: "ok", users: [{ id: "999" }] }]);
+  await client.identify();
+  await assert.rejects(client.profile({ id: "1", username: "friend" }), /not found/);
 });

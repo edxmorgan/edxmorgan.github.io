@@ -43,7 +43,30 @@
       resumable: pending => fresh(pending?.startedAt, RESUME_AGE)
     };
   }
-  const api = { createStore, CACHE_AGE, RESUME_AGE };
+  function prepareReview(snapshot, random = Math.random) {
+    const valid = new Set(snapshot.users.map(user => user.id));
+    const previous = snapshot.review || {};
+    const order = [...new Set(previous.order || [])].filter(id => valid.has(id));
+    const known = new Set(order);
+    const added = snapshot.users.map(user => user.id).filter(id => !known.has(id));
+    for (let i = added.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [added[i], added[j]] = [added[j], added[i]];
+    }
+    snapshot.review = {
+      order: order.concat(added),
+      keptIds: [...new Set(previous.keptIds || [])].filter(id => valid.has(id))
+    };
+    return snapshot.review;
+  }
+  function nextReviewUser(snapshot) {
+    if (!snapshot) return null;
+    const review = prepareReview(snapshot);
+    const decided = new Set([...review.keptIds, ...(snapshot.removedIds || [])]);
+    const id = review.order.find(id => !decided.has(id));
+    return snapshot.users.find(user => user.id === id) || null;
+  }
+  const api = { createStore, CACHE_AGE, RESUME_AGE, prepareReview, nextReviewUser };
   root.FollowbackCache = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(globalThis);
