@@ -12,7 +12,7 @@ a { color: inherit; text-underline-offset: 3px; }
 a:hover { color: #666; }
 a:focus-visible { outline: 2px solid #666; outline-offset: 4px; }
 p, h1, h2 { margin: 0; }
-.page { width: min(960px, calc(100% - 48px)); margin: 0 auto; padding: 36px 0; }
+.page { width: min(700px, calc(100% - 40px)); margin: 0 auto; padding: 36px 0; }
 .topbar, .footer { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
 .name { font-size: 22px; font-weight: 600; text-decoration: none; }
 .links { display: flex; flex-wrap: wrap; gap: 16px; font-size: 14px; }
