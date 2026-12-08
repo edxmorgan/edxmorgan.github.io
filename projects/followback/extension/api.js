@@ -113,6 +113,6 @@
       .sort((a, b) => a.username.localeCompare(b.username));
   }
   const api = { createClient, compare };
+  root.FollowbackSession = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
-  else root.FollowbackSession = api;
 })(globalThis);

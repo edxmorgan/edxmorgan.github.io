@@ -44,6 +44,6 @@
     };
   }
   const api = { createStore, CACHE_AGE, RESUME_AGE };
+  root.FollowbackCache = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
-  else root.FollowbackCache = api;
 })(globalThis);

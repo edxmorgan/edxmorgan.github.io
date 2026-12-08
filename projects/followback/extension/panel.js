@@ -1,5 +1,10 @@
 (function () {
   "use strict";
+  if (!globalThis.FollowbackSession?.createClient || !globalThis.FollowbackCache?.createStore ||
+      !globalThis.chrome?.storage?.local) {
+    alert("Followback needs an extension reload. Open chrome://extensions, click Reload on Followback, then refresh Instagram. Approve the storage permission if prompted.");
+    return;
+  }
   if (document.getElementById("followback-session-panel")) return;
   const host = document.createElement("div");
   host.id = "followback-session-panel";
@@ -24,7 +29,7 @@
   panel.setAttribute("aria-label", "Followback");
   const header = make("header", "", panel);
   make("h1", "Followback", header);
-  make("small", "1.1.0", header);
+  make("small", "1.1.1", header);
   const close = make("button", "Close", header);
   make("p", "Connection lists are cached locally in this browser for up to 24 hours. No passwords or login cookies are stored.", panel);
   const controls = make("div", "", panel);
@@ -52,8 +57,8 @@
   const previous = make("button", "Previous", pager);
   const pageLabel = make("span", "", pager);
   const next = make("button", "Next", pager);
-  const store = FollowbackCache.createStore(chrome.storage.local);
-  const newClient = () => FollowbackSession.createClient({ fetcher: fetch.bind(globalThis), cookie: () => document.cookie });
+  const store = globalThis.FollowbackCache.createStore(chrome.storage.local);
+  const newClient = () => globalThis.FollowbackSession.createClient({ fetcher: fetch.bind(globalThis), cookie: () => document.cookie });
   let client = newClient(), record = null, controller = null, page = 0, busy = true;
   const accountId = client.sessionAccountId();
   const PAGE_SIZE = 25;
