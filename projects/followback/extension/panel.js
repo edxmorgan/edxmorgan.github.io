@@ -13,9 +13,9 @@
   const style = document.createElement("style");
   style.textContent = `
     *{box-sizing:border-box}section{height:100%;overflow:auto;background:#fff;color:#222;border:1px solid #ccc;border-radius:4px;padding:20px;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-    header,.controls,.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:20px;margin:0}h2{font-size:18px;margin:12px 0 4px;font-weight:500;overflow-wrap:anywhere}p{margin:10px 0;color:#666}
+    header,.controls,.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:20px;margin:0}h2{font-size:18px;margin:12px 0 4px;font-weight:500;overflow-wrap:anywhere}p{margin:10px 0;color:#666}input{font:inherit;width:100%;padding:6px 8px;border:1px solid #bbb;border-radius:3px;margin:12px 0}button[aria-pressed=true]{background:#eee;border-color:#666}
     button{font:inherit;font-size:13px;background:#fff;color:#222;border:1px solid #bbb;border-radius:3px;padding:6px 10px;cursor:pointer}button:disabled{opacity:.45;cursor:default}button:hover{background:#f5f5f5}a{color:inherit;text-underline-offset:3px}button:focus-visible,a:focus-visible{outline:2px solid #666;outline-offset:3px}
-    .review{text-align:center;margin:16px 0}.photo{width:min(260px,100%);aspect-ratio:1;margin:auto;background:#f5f5f5;display:grid;place-items:center;border-radius:4px;overflow:hidden}.photo img{width:100%;height:100%;object-fit:cover}.photo span{font-size:13px;color:#666}.actions{margin-top:14px;flex-wrap:nowrap}.actions button{flex:1;min-height:46px;font-size:15px}.actions .unfollow{color:#a02323;border-color:#d4a1a1}.message{font-size:13px;overflow-wrap:anywhere}.muted{font-size:12px;color:#666}.full-name{min-height:21px;overflow-wrap:anywhere}.tools{text-align:center;margin-top:12px}[hidden]{display:none!important}
+    .review{text-align:center;margin:16px 0}.photo{width:min(260px,100%);aspect-ratio:1;margin:auto;background:#f5f5f5;display:grid;place-items:center;border-radius:4px;overflow:hidden}.photo img{width:100%;height:100%;object-fit:cover}.photo span{font-size:13px;color:#666}.actions{margin-top:14px;flex-wrap:nowrap}.actions button{flex:1;min-height:46px;font-size:15px}.actions .unfollow{color:#a02323;border-color:#d4a1a1}.message{font-size:13px;overflow-wrap:anywhere}.muted{font-size:12px;color:#666}.full-name{min-height:21px;overflow-wrap:anywhere}.tools{text-align:center;margin-top:12px}.accounts{list-style:none;padding:0;margin:0}.accounts li{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid #eee}.accounts img{width:36px;height:36px;object-fit:cover;border-radius:3px}.accounts a{flex:1;min-width:100px;overflow-wrap:anywhere}.accounts .message{flex-basis:100%}[hidden]{display:none!important}
   `;
   const make = (tag, text, parent) => {
     const element = document.createElement(tag);
@@ -29,7 +29,7 @@
   panel.setAttribute("aria-label", "Followback");
   const header = make("header", "", panel);
   make("h1", "Followback", header);
-  make("small", "1.3.0", header);
+  make("small", "1.3.1", header);
   const close = make("button", "Close", header);
   const controls = make("div", "", panel);
   controls.className = "controls";
@@ -48,6 +48,12 @@
   results.hidden = true;
   const count = make("p", "", results);
   count.className = "muted";
+  const modes = make("div", "", results);
+  modes.className = "controls";
+  modes.setAttribute("role", "group");
+  modes.setAttribute("aria-label", "Results view");
+  const reviewMode = make("button", "Review", modes);
+  const listMode = make("button", "List", modes);
   const review = make("div", "", results);
   review.className = "review";
   const frame = make("div", "", review);
@@ -74,11 +80,24 @@
   const tools = make("div", "", results);
   tools.className = "tools";
   const revisit = make("button", "Review kept accounts", tools);
+  const listView = make("div", "", results);
+  const search = make("input", "", listView);
+  search.type = "search";
+  search.placeholder = "Search usernames";
+  search.setAttribute("aria-label", "Search usernames");
+  const list = make("ul", "", listView);
+  list.className = "accounts";
+  const pagination = make("div", "", listView);
+  pagination.className = "controls";
+  const previous = make("button", "Previous", pagination);
+  const pageLabel = make("span", "", pagination);
+  const next = make("button", "Next", pagination);
   const store = Cache.createStore(chrome.storage.local);
+  let view = "review", listPage = 0;
   const newClient = () => Session.createClient({
     fetcher: fetch.bind(globalThis), cookie: () => document.cookie,
-    native: () => Session.nativeConfig(document, fetch.bind(globalThis),
-      performance.getEntriesByType("resource").map(resource => resource.name)),
+    native: user => Session.nativeConfig(document, fetch.bind(globalThis),
+      performance.getEntriesByType("resource").map(resource => resource.name), user.username),
     claim: () => { try { return sessionStorage.getItem("www-claim-v2") || ""; } catch (_) { return ""; } }
   });
   let client = newClient(), record = null, controller = null, busy = true;
@@ -120,10 +139,48 @@
     const remaining = snapshot.users.filter(user => !removed.has(user.id) && !kept.has(user.id)).length;
     count.textContent = remaining + " remaining · " + kept.size + " kept · " + removed.size + " unfollowed";
     freshness.textContent = "Scan: " + new Date(snapshot.completedAt).toLocaleString() + ". Saved in this browser.";
-    review.hidden = !current;
-    finished.hidden = !!current;
+    reviewMode.disabled = listMode.disabled = busy || !!photoPending;
+    reviewMode.setAttribute("aria-pressed", String(view === "review"));
+    listMode.setAttribute("aria-pressed", String(view === "list"));
+    review.hidden = view !== "review" || !current;
+    finished.hidden = view !== "review" || !!current;
+    tools.hidden = view !== "review";
+    listView.hidden = view !== "list";
     revisit.hidden = !kept.size;
     revisit.disabled = busy || !!photoPending;
+    if (view === "list") {
+      const query = search.value.trim().replace(/^@/, "").toLowerCase();
+      const filtered = snapshot.users.filter(user => user.username.includes(query));
+      const pages = Math.max(1, Math.ceil(filtered.length / 25));
+      listPage = Math.min(listPage, pages - 1);
+      list.replaceChildren();
+      for (const user of filtered.slice(listPage * 25, (listPage + 1) * 25)) {
+        const row = make("li", "", list);
+        const url = Session.photoUrl(user.photoUrl);
+        if (url) {
+          const thumbnail = make("img", "", row);
+          thumbnail.src = url; thumbnail.alt = ""; thumbnail.referrerPolicy = "no-referrer";
+          thumbnail.onerror = () => { thumbnail.hidden = true; };
+        }
+        const link = make("a", "@" + user.username, row);
+        link.href = "https://www.instagram.com/" + encodeURIComponent(user.username) + "/";
+        link.target = "_blank"; link.rel = "noopener noreferrer";
+        if (kept.has(user.id)) make("small", "Kept", row);
+        const pending = busy && operation?.id === user.id && operation.pending;
+        const action = make("button", removed.has(user.id) ? "Unfollowed" : pending ? "Unfollowing..." : "Unfollow", row);
+        action.disabled = busy || !!photoPending || removed.has(user.id) || Date.now() < cooldownUntil;
+        action.addEventListener("click", () => decide("unfollow", user));
+        if (operation?.id === user.id) {
+          const note = make("span", operation.message, row);
+          note.className = "message"; note.setAttribute("role", operation.error ? "alert" : "status");
+        }
+      }
+      if (!filtered.length) make("li", "No matching usernames.", list);
+      pageLabel.textContent = (listPage + 1) + " / " + pages;
+      previous.disabled = listPage === 0;
+      next.disabled = listPage + 1 >= pages;
+      return;
+    }
     if (!current) return;
     const user = current;
     profileLink.textContent = "@" + user.username;
@@ -180,9 +237,9 @@
     } catch (error) { photoErrors.set(user.id, error.message); }
     finally { photoPending = null; if (host.isConnected) render(); }
   }
-  async function decide(kind) {
-    if (busy || photoPending || !current || Date.now() < cooldownUntil) return;
-    const user = current;
+  async function decide(kind, selected = current) {
+    if (busy || photoPending || !selected || Date.now() < cooldownUntil) return;
+    const user = selected, fromReview = view === "review";
     busy = true;
     operation = { id: user.id, pending: true, message: kind === "keep" ? "Saving..." : "Preparing Instagram's native unfollow request..." };
     render();
@@ -190,7 +247,11 @@
       await locked(async () => {
         record = await store.load(accountId);
         mergeRemoved();
-        if (Cache.nextReviewUser(record.snapshot)?.id !== user.id) throw new Error("The review changed in another tab. Review this account again.");
+        if (!record.snapshot?.users.some(item => item.id === user.id) ||
+            record.snapshot.removedIds.includes(user.id) ||
+            (fromReview && Cache.nextReviewUser(record.snapshot)?.id !== user.id)) {
+          throw new Error("The review changed in another tab. Review this account again.");
+        }
         if (kind === "keep") {
           record.snapshot.review.keptIds.push(user.id);
           try { await store.save(record); }
@@ -263,6 +324,24 @@
   stop.addEventListener("click", () => controller?.abort());
   keep.addEventListener("click", () => decide("keep"));
   unfollow.addEventListener("click", () => decide("unfollow"));
+  async function setView(value) {
+    if (busy || photoPending) return;
+    busy = true; render();
+    try {
+      await locked(async () => {
+        record = await store.load(accountId); mergeRemoved();
+        record.view = value;
+        await store.save(record);
+        view = value;
+      });
+    } catch (error) { status.textContent = error.message; }
+    finally { busy = false; render(); }
+  }
+  reviewMode.addEventListener("click", () => setView("review"));
+  listMode.addEventListener("click", () => setView("list"));
+  search.addEventListener("input", () => { listPage = 0; render(); });
+  previous.addEventListener("click", () => { listPage--; render(); });
+  next.addEventListener("click", () => { listPage++; render(); });
   photoRetry.addEventListener("click", () => { if (current) loadPhoto(current); });
   revisit.addEventListener("click", async () => {
     if (busy || photoPending) return;
@@ -299,6 +378,7 @@
     try {
       await locked(async () => {
         record = await store.load(accountId);
+        view = record.view === "list" ? "list" : "review";
         if (record.snapshot) { Cache.prepareReview(record.snapshot); await store.save(record); }
       });
       checkAccount();

@@ -9,51 +9,84 @@
     } catch (_) { return ""; }
   }
   function operationId(source) {
-    const marker = '__d("usePolarisUnfollowMutation_instagramRelayOperation"';
-    const start = source.indexOf(marker);
+    const marker = /__d\(\s*["']usePolarisUnfollowMutation_(?:instagram|facebook)RelayOperation["']/;
+    const match = marker.exec(source);
+    const start = match?.index ?? -1;
     if (start < 0) return null;
-    const end = source.indexOf("__d(", start + marker.length);
-    return source.slice(start, end < 0 ? start + 2000 : end).match(/exports\s*=\s*["'](\d+)["']/)?.[1] || null;
+    const end = source.indexOf("__d(", start + match[0].length);
+    return source.slice(start, end < 0 ? start + 2000 : end).match(/exports\s*=\s*["']?(\d+)["']?/)?.[1] || null;
   }
-  async function nativeConfig(document, fetcher, resources = []) {
+  async function nativeConfig(document, fetcher, resources = [], username = "") {
     const modules = {};
-    for (const script of document.querySelectorAll('script[type="application/json"]')) {
-      let data;
-      try { data = JSON.parse(script.textContent); } catch (_) { continue; }
-      const stack = [data];
-      while (stack.length) {
-        const value = stack.pop();
-        if (!value || typeof value !== "object") continue;
-        if (Array.isArray(value) && ["DTSGInitialData", "LSD", "SiteData"].includes(value[0]) &&
-            value[2] && typeof value[2] === "object") modules[value[0]] = value[2];
-        for (const child of Object.values(value)) if (child && typeof child === "object") stack.push(child);
+    const extraSources = [];
+    let inlineId = null;
+    function collect(doc, sessionModules) {
+      for (const script of doc.querySelectorAll('script[type="application/json"]')) {
+        let data;
+        try { data = JSON.parse(script.textContent); } catch (_) { continue; }
+        const stack = [data];
+        while (stack.length) {
+          const value = stack.pop();
+          if (!value || typeof value !== "object") continue;
+          if (Array.isArray(value) && ["DTSGInitialData", "LSD", "SiteData"].includes(value[0]) &&
+              value[2] && typeof value[2] === "object" && sessionModules) modules[value[0]] = value[2];
+          if (Array.isArray(value) && /^usePolarisUnfollowMutation_(instagram|facebook)RelayOperation$/.test(value[0]) &&
+              /^\d+$/.test(String(value[2]))) inlineId = String(value[2]);
+          if (value.type === "js" && typeof value.src === "string") extraSources.push(value.src);
+          for (const child of Object.values(value)) if (child && typeof child === "object") stack.push(child);
+        }
       }
     }
+    collect(document, true);
     if (!modules.DTSGInitialData?.token || !modules.LSD?.token) {
       throw new Error("Instagram's native session data is unavailable. Refresh Instagram and reopen Followback.");
     }
-    let docId = operationIds.get(document);
+    let docId = operationIds.get(document) || inlineId;
     if (!docId) {
       for (const script of document.scripts) {
         docId = operationId(script.textContent || "");
         if (docId) break;
       }
     }
-    if (!docId) {
-      const urls = [...new Set([...document.scripts].map(script => script.src).concat(resources))].reverse();
-      for (const raw of urls) {
-        let url;
-        try { url = new URL(raw); } catch (_) { continue; }
-        if (url.protocol !== "https:" || !/(^|\.)cdninstagram\.com$/.test(url.hostname) ||
-            !/\.js$/.test(url.pathname)) continue;
-        try {
-          const response = await fetcher(url.href, { credentials: "omit", cache: "force-cache", signal: AbortSignal.timeout(8000) });
-          if (response.ok) docId = operationId(await response.text());
-        } catch (_) { continue; }
-        if (docId) break;
+    const profileSources = [];
+    if (!docId && /^[a-z0-9._]{1,30}$/i.test(username) && root.DOMParser) {
+      const response = await fetcher("https://www.instagram.com/" + encodeURIComponent(username) + "/", {
+        credentials: "include", redirect: "error", signal: AbortSignal.timeout(15000)
+      });
+      if ([401, 403, 429].includes(response.status)) throw new Error("Instagram restricted the profile lookup. Resolve the restriction before trying again.");
+      if (response.ok) {
+        const profile = new root.DOMParser().parseFromString(await response.text(), "text/html");
+        collect(profile, false);
+        docId = inlineId;
+        for (const script of profile.scripts) {
+          docId ||= operationId(script.textContent || "");
+          if (script.src) profileSources.push(script.src);
+        }
       }
     }
-    if (!docId) throw new Error("Instagram's native unfollow operation is not loaded. Open a profile's Following menu, then try again.");
+    if (!docId) {
+      const urls = [...new Set(profileSources.concat(resources.slice().reverse(), [...document.scripts].map(script => script.src), extraSources))];
+      let next = 0;
+      const deadline = Date.now() + 25000;
+      const scan = async () => {
+        while (next < urls.length && !docId && Date.now() < deadline) {
+          const raw = urls[next++];
+          let url;
+          try { url = new URL(raw); } catch (_) { continue; }
+          if (url.protocol !== "https:" || !/(^|\.)(cdninstagram\.com|fbcdn\.net)$/.test(url.hostname) ||
+              !/\.js$/.test(url.pathname)) continue;
+          try {
+            const response = await fetcher(url.href, { credentials: "omit", cache: "force-cache", signal: AbortSignal.timeout(8000) });
+            if (response.ok) {
+              const found = operationId(await response.text());
+              if (found) docId = found;
+            }
+          } catch (_) { continue; }
+        }
+      };
+      await Promise.all([scan(), scan(), scan()]);
+    }
+    if (!docId) throw new Error("Instagram's unfollow metadata could not be loaded. Refresh Instagram and try again.");
     operationIds.set(document, docId);
     return { docId, dtsg: modules.DTSGInitialData.token, lsd: modules.LSD.token, revision: modules.SiteData?.client_revision };
   }
@@ -184,7 +217,7 @@
       const targetId = id(user.id);
       if (!targetId || targetId === account.id) throw new Error("Invalid target account.");
       if (!native) throw new Error("Native Instagram unfollow support is unavailable. Reload the extension and Instagram.");
-      const config = await native();
+      const config = await native(user);
       checkSession();
       const body = new URLSearchParams({
         av: account.id, __user: "0", __a: "1", __d: "www",

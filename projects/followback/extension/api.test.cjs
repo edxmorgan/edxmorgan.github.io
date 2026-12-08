@@ -164,6 +164,7 @@ test("completed checkpoint avoids refetching that list", async () => {
 test("extracts operation identifiers without executing page code", async () => {
   const source = '__d("usePolarisUnfollowMutation_instagramRelayOperation",[],function(a,b,c,d,e){e.exports="123456"},null);';
   assert.equal(operationId(source), "123456");
+  assert.equal(operationId('__d("usePolarisUnfollowMutation_facebookRelayOperation",[],function(a){a.exports=98765},null);'), "98765");
   const script = { textContent: JSON.stringify({ define: [
     ["DTSGInitialData", [], { token: "test-dtsg" }],
     ["LSD", [], { token: "test-lsd" }],
@@ -174,6 +175,32 @@ test("extracts operation identifiers without executing page code", async () => {
   assert.equal(config.docId, "123456");
   assert.equal(config.dtsg, "test-dtsg");
   assert.equal(config.revision, 5);
+});
+test("loads unfollow metadata from a profile without replacing current session tokens", async () => {
+  const original = globalThis.DOMParser;
+  const tokens = token => [{ textContent: JSON.stringify({ define: [
+    ["DTSGInitialData", [], { token }], ["LSD", [], { token }]
+  ] }) }];
+  globalThis.DOMParser = class {
+    parseFromString() {
+      return { querySelectorAll: () => tokens("other-session"), scripts: [{ src: "https://static.cdninstagram.com/native.js", textContent: "" }] };
+    }
+  };
+  const calls = [];
+  try {
+    const config = await nativeConfig({ querySelectorAll: () => tokens("current-session"), scripts: [] }, async (url, options) => {
+      calls.push({ url, options });
+      return { ok: true, status: 200, text: async () => url.endsWith(".js")
+        ? '__d("usePolarisUnfollowMutation_instagramRelayOperation",[],function(a){a.exports="123"},null);' : "<html></html>" };
+    }, [], "friend");
+    assert.equal(config.docId, "123");
+    assert.equal(config.dtsg, "current-session");
+    assert.equal(config.lsd, "current-session");
+    assert.equal(calls[0].url, "https://www.instagram.com/friend/");
+    assert.equal(calls[0].options.credentials, "include");
+    assert.equal(calls[1].options.credentials, "omit");
+    assert(calls.every(call => !call.options.method || call.options.method === "GET"));
+  } finally { globalThis.DOMParser = original; }
 });
 test("refuses missing native session metadata before any mutation", async () => {
   await assert.rejects(nativeConfig({ querySelectorAll: () => [] }, () => {}), /session data/);
