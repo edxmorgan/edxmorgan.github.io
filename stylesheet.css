@@ -22,7 +22,7 @@ p, h1, h2 { margin: 0; }
 h1 { font-size: 22px; line-height: 1.35; font-weight: 500; }
 .summary { margin-top: 12px; color: #666; }
 .media-reel { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; margin-bottom: 20px; }
-.portrait { display: block; width: 72px; height: 72px; object-fit: cover; object-position: center; }
+.portrait { display: block; width: 120px; height: 120px; object-fit: cover; object-position: center; }
 .media-lineup { display: block; width: 320px; max-width: 100%; height: auto; }
 .details { display: grid; gap: 20px; max-width: 680px; }
 .column {
