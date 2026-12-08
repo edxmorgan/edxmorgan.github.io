@@ -69,6 +69,9 @@
         const params = new URLSearchParams({ count: "50" });
         if (cursor) params.set("max_id", cursor);
         const data = await request("friendships/" + account.id + "/" + kind + "/?" + params, { signal });
+        if (data.should_limit_list_of_followers === true || data.should_limit_list_of_followings === true) {
+          throw new Error("Instagram is limiting the visible connection list. No incomplete comparison was made.");
+        }
         if (!Array.isArray(data.users)) throw new Error("Instagram's list format changed. Scan stopped.");
         for (const user of data.users) {
           const userId = id(user.pk || user.id);
@@ -79,7 +82,9 @@
         progress?.(kind, users.size);
         const next = data.next_max_id == null ? "" : String(data.next_max_id);
         if (!next) {
-          if (data.has_more || data.more_available || data.big_list) throw new Error("Instagram returned only part of the list. No comparison was made.");
+          if (data.has_more || data.more_available || (data.big_list && data.has_more !== false && data.more_available !== false)) {
+            throw new Error("Instagram returned only part of the list. No comparison was made.");
+          }
           return users;
         }
         if (seen.has(next)) throw new Error("Instagram repeated a page. No comparison was made.");

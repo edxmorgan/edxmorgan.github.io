@@ -24,7 +24,7 @@
   panel.setAttribute("aria-label", "Followback");
   const header = make("header", "", panel);
   make("h1", "Followback", header);
-  make("small", "1.0.1", header);
+  make("small", "1.0.2", header);
   const close = make("button", "Close", header);
   make("p", "Uses your active Instagram session. Account lists stay in this tab.", panel);
   const controls = make("div", "", panel);

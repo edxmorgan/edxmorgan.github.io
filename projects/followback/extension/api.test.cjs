@@ -58,6 +58,16 @@ test("rejects truncated lists and repeated cursors", async () => {
     await assert.rejects(client.connections("followers"), /part of the list|repeated a page/);
   }
 });
+test("accepts the last page of a large list when has_more is false", async () => {
+  const { client } = setup([identity, { status: "ok", users: [{ pk: "1", username: "friend" }], big_list: true, has_more: false }]);
+  await client.identify();
+  assert.equal((await client.connections("followers")).size, 1);
+});
+test("rejects lists Instagram explicitly limits", async () => {
+  const { client } = setup([identity, { status: "ok", users: [], has_more: false, should_limit_list_of_followers: true }]);
+  await client.identify();
+  await assert.rejects(client.connections("followers"), /limiting/);
+});
 test("rate limits stop further requests without retry", async () => {
   const { client, calls } = setup([identity, { http: 429 }]);
   await client.identify();
