@@ -29,7 +29,7 @@
   panel.setAttribute("aria-label", "Followback");
   const header = make("header", "", panel);
   make("h1", "Followback", header);
-  make("small", "1.4.0", header);
+  make("small", "1.4.1", header);
   const close = make("button", "Close", header);
   const controls = make("div", "", panel);
   controls.className = "controls";
@@ -113,8 +113,8 @@
   });
   let client = newClient(), record = null, controller = null, busy = true;
   let current = null, operation = null, photoPending = null, cooldownUntil = 0;
-  let restriction = null, safetyTimer = null;
-  const photoErrors = new Map(), sessionRemoved = new Set();
+  let restriction = null, safetyTimer = null, reviewPhotoTimer = null;
+  const photoErrors = new Map(), attemptedPhotos = new Set(), sessionRemoved = new Set();
   const accountId = client.sessionAccountId();
   function paused() { return !!restriction && (restriction.until > Date.now() || restriction.needsVerification); }
   function pauseMessage() {
@@ -161,6 +161,7 @@
     setTimeout(() => { if (host.isConnected) render(); }, 660);
   }
   function render() {
+    clearTimeout(reviewPhotoTimer);
     if (restriction && !paused()) { restriction = null; client = newClient(); }
     scan.disabled = resume.disabled = clear.disabled = busy || !record || !!photoPending;
     scan.disabled ||= paused(); resume.disabled ||= paused();
@@ -261,14 +262,16 @@
       fallback.textContent = url ? "Loading photo..." : "Photo unavailable";
       image.onload = () => {
         if (current?.id !== user.id) return;
+        photoErrors.delete(user.id);
         image.hidden = false; fallback.hidden = true;
+        photoRetry.hidden = true;
       };
       image.onerror = () => {
         if (current?.id !== user.id) return;
         photoErrors.set(user.id, "Photo unavailable. Reload it or open the profile.");
         image.hidden = true; fallback.hidden = false;
         fallback.textContent = "Photo unavailable";
-        photoRetry.hidden = false;
+        if (host.isConnected) render();
       };
       if (url) image.src = url; else image.removeAttribute("src");
     }
@@ -280,10 +283,18 @@
     message.setAttribute("role", operation?.id === user.id && operation.error ? "alert" : "status");
     photoRetry.hidden = !!url && !photoErrors.has(user.id);
     photoRetry.disabled = busy || !!photoPending || paused();
+    if ((!url || photoErrors.has(user.id)) && !attemptedPhotos.has(user.id) && !busy && !photoPending && !paused()) {
+      fallback.textContent = "Loading photo...";
+      photoRetry.hidden = true;
+      reviewPhotoTimer = setTimeout(() => {
+        if (view === "review" && current?.id === user.id) loadPhoto(user);
+      }, 250);
+    }
   }
   async function loadPhoto(user) {
     if (busy || photoPending || paused() || !host.isConnected || (view === "review" && current?.id !== user.id)) return;
     photoPending = user.id;
+    attemptedPhotos.add(user.id);
     controller = new AbortController();
     photoErrors.delete(user.id);
     if (image.dataset.account === user.id) image.removeAttribute("src");
@@ -296,6 +307,7 @@
         record = await store.load(accountId);
         const saved = record.snapshot?.users.find(item => item.id === user.id);
         if (saved) {
+          photoErrors.delete(user.id);
           Object.assign(saved, details);
           mergeRemoved();
           await store.save(record);
@@ -385,6 +397,7 @@
         record.pending = null;
         await store.save(record);
         photoErrors.clear();
+        attemptedPhotos.clear();
         status.textContent = (account.username ? "@" + account.username : "Your signed-in account") + " · Compared " + following.size + " followed accounts.";
       });
     } catch (error) {
@@ -439,6 +452,7 @@
         await store.clear(accountId);
         record = { version: 1, accountId, snapshot: null, pending: null };
         sessionRemoved.clear();
+        attemptedPhotos.clear(); photoErrors.clear();
         status.textContent = "This account's cached results and saved scan are cleared.";
       });
     } catch (error) { status.textContent = error.message; }
@@ -458,7 +472,7 @@
     } catch (error) { status.textContent = error.message; }
     finally { busy = false; render(); }
   });
-  close.addEventListener("click", () => { controller?.abort(); clearTimeout(safetyTimer); host.remove(); });
+  close.addEventListener("click", () => { controller?.abort(); clearTimeout(safetyTimer); clearTimeout(reviewPhotoTimer); host.remove(); });
   document.documentElement.append(host);
   render();
   (async () => {
