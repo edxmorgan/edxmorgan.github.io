@@ -1,0 +1,77 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { createClient, compare } = require("./api.js");
+function setup(responses) {
+  const calls = [];
+  let cookieValue = "ds_user_id=100; csrftoken=test-only";
+  const client = createClient({
+    cookie: () => cookieValue,
+    pause: async () => {},
+    fetcher: async (url, options) => {
+      calls.push({ url, ...options });
+      const response = responses.shift();
+      if (!response) throw new Error("Unexpected request");
+      return { status: response.http || 200, ok: !response.http, json: async () => response };
+    }
+  });
+  return { client, calls, setCookie: value => { cookieValue = value; } };
+}
+const identity = { status: "ok", form_data: { username: "owner", user_id: "100" } };
+test("identifies self, paginates completely, and compares numeric IDs", async () => {
+  const { client, calls } = setup([
+    identity,
+    { status: "ok", users: [{ pk: "1", username: "renamed" }], next_max_id: "page2" },
+    { status: "ok", users: [{ pk: "2", username: "friend" }] },
+    { status: "ok", users: [{ pk: "1", username: "other_name" }, { pk: "3", username: "nonmutual" }] }
+  ]);
+  await client.identify();
+  const followers = await client.connections("followers");
+  const following = await client.connections("following");
+  assert.deepEqual(compare(followers, following), [{ id: "3", username: "nonmutual" }]);
+  assert.match(calls[2].url, /max_id=page2/);
+  assert(calls.every(call => call.method === "GET" && call.credentials === "include"));
+});
+test("rejects truncated lists and repeated cursors", async () => {
+  for (const responses of [
+    [{ status: "ok", users: [], has_more: true }],
+    [{ status: "ok", users: [], next_max_id: "same" }, { status: "ok", users: [], next_max_id: "same" }]
+  ]) {
+    const { client } = setup([identity, ...responses]);
+    await client.identify();
+    await assert.rejects(client.connections("followers"), /part of the list|repeated a page/);
+  }
+});
+test("rate limits stop further requests without retry", async () => {
+  const { client, calls } = setup([identity, { http: 429 }]);
+  await client.identify();
+  await assert.rejects(client.connections("followers"), /restricted/);
+  await assert.rejects(client.connections("following"), /stopped/);
+  assert.equal(calls.length, 2);
+});
+test("unfollow requires explicit call and verified server response", async () => {
+  const { client, calls } = setup([identity, { status: "ok", friendship_status: { following: false } }]);
+  await client.identify();
+  assert.equal(calls.length, 1);
+  await client.unfollow({ id: "123", username: "example" });
+  assert.equal(calls[1].method, "POST");
+  assert.match(calls[1].url, /friendships\/destroy\/123\//);
+  assert.equal(calls[1].headers["X-CSRFToken"], "test-only");
+});
+test("account switches and missing CSRF block writes", async () => {
+  const { client, calls, setCookie } = setup([identity]);
+  await client.identify();
+  setCookie("ds_user_id=999; csrftoken=test-only");
+  await assert.rejects(client.unfollow({ id: "123" }), /changed/);
+  setCookie("ds_user_id=100");
+  await assert.rejects(client.unfollow({ id: "123" }), /CSRF/);
+  assert.equal(calls.length, 1);
+});
+test("cancellation prevents requests and failed unfollows aren't marked successful", async () => {
+  const { client, calls } = setup([identity, { status: "ok", friendship_status: { following: true } }]);
+  await client.identify();
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(client.connections("followers", controller.signal), { name: "AbortError" });
+  assert.equal(calls.length, 1);
+  await assert.rejects(client.unfollow({ id: "123" }), /did not confirm/);
+});

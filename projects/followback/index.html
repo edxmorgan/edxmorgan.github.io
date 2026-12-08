@@ -3,13 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="description" content="Compare your Instagram follower and following exports privately in your browser.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="description" content="Compare your Instagram connections using your existing browser session.">
   <title>Followback · Edward Morgan</title>
   <link rel="stylesheet" href="../../stylesheet.css">
   <link rel="stylesheet" href="style.css">
-  <script src="compare.js" defer></script>
-  <script src="app.js" defer></script>
 </head>
 <body>
 <main class="page">
@@ -19,33 +16,23 @@
   </header>
   <section class="hero">
     <h1>Followback</h1>
-    <p class="summary">Who you follow that doesn't follow you back.</p>
-    <p class="privacy">Your files stay in this tab. No login, uploads, or saved account data.</p>
+    <p class="summary">Find who doesn't follow you back, using the Instagram account you're already logged into.</p>
   </section>
-  <details>
-    <summary>Get your Instagram data</summary>
-    <p>In Instagram's Accounts Center, open Your information and permissions, then Export your information. Export Followers and following to your device, select JSON and All time, and extract the downloaded ZIP.</p>
-    <p>Select every <code>followers_*.json</code> file below, plus <code>following.json</code>, from the same account and export. Results reflect that export, not live changes.</p>
-    <p><a href="https://accountscenter.instagram.com/info_and_permissions/" target="_blank" rel="noopener noreferrer">Open Accounts Center</a></p>
-  </details>
-  <form id="import">
-    <label>Followers files <input id="followers" type="file" accept=".json,application/json" multiple required></label>
-    <label>Following file <input id="following" type="file" accept=".json,application/json" required></label>
-    <div class="commands"><button type="submit">Compare</button><button id="clear" type="button">Clear data</button></div>
-  </form>
-  <p id="status" role="status" aria-live="polite">Choose your extracted JSON files to begin.</p>
-  <section id="results" hidden aria-label="Comparison results">
-    <p id="counts"></p>
-    <p class="note">Open a profile, then use Following → Unfollow on Instagram. Marking reviewed only updates this list; it does not unfollow anyone.</p>
-    <div class="filters">
-      <label class="search">Search <input id="search" type="search" placeholder="Username" autocomplete="off"></label>
-      <label><input id="hide-reviewed" type="checkbox"> Hide reviewed</label>
-      <button id="download" type="button">Download list</button>
-    </div>
-    <p id="visible-count" class="note"></p>
-    <ul id="accounts" aria-label="Accounts not following back"></ul>
-    <div class="pagination"><button id="previous" type="button">Previous</button><span id="page"></span><button id="next" type="button">Next</button></div>
+  <p><a href="followback-extension.zip" download>Download Chrome / Edge extension</a></p>
+  <p class="note">No exports or uploads. Connection lists stay in the Instagram tab. Unfollow one account at a time, with confirmation.</p>
+  <section class="setup" aria-labelledby="install-title">
+    <h2 id="install-title">Install once</h2>
+    <ol>
+      <li>Download and extract the extension ZIP.</li>
+      <li>Open <code>chrome://extensions</code> or <code>edge://extensions</code> and enable Developer mode.</li>
+      <li>Choose Load unpacked and select the extracted folder containing <code>manifest.json</code>.</li>
+      <li>Open <a href="https://www.instagram.com/" target="_blank" rel="noopener noreferrer">Instagram</a> in that browser, then click Followback in your extensions menu.</li>
+      <li>Select Scan my account. Review the results and confirm individual unfollows.</li>
+    </ol>
   </section>
+  <p class="note">The extension requests access only when you click it. It uses Instagram's internal endpoints, which can change or be restricted. A login challenge, rate limit, or incomplete list stops the scan.</p>
+  <p class="note">Scanning only reads your connections. Nothing is unfollowed until you choose an account and confirm.</p>
+  <p class="source"><a href="extension/manifest.json">Permissions</a> · <a href="extension/api.js">API source</a> · <a href="extension/panel.js">Panel source</a></p>
 </main>
 </body>
 </html>
