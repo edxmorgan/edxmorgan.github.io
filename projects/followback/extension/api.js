@@ -185,18 +185,27 @@
     async function connections(kind, signal, progress, { checkpoint, onCheckpoint, requiredIds } = {}) {
       checkSession();
       if (!["followers", "following"].includes(kind)) throw new Error("Unsupported connection list.");
-      if (kind === "following" && checkpoint && !checkpoint.done && checkpoint.order !== "date_followed_latest") checkpoint = null;
+      if (kind === "following" && checkpoint && !checkpoint.done && checkpoint.order !== "default") checkpoint = null;
       const users = new Map((checkpoint?.users || []).map(user => [user.id, user]));
       const seen = new Set(checkpoint?.seen || []);
       // Early completion is safe only when every followed ID is positively matched.
       const allMatched = () => kind === "followers" && requiredIds && [...requiredIds].every(value => users.has(value));
       if (allMatched()) return users;
-      if (checkpoint?.done) return users;
+      const verifyEmpty = async () => {
+        if (users.size) return;
+        const details = await request("users/" + account.id + "/info/", { signal });
+        const user = details.user;
+        const count = user?.[kind === "following" ? "following_count" : "follower_count"];
+        if (id(user?.pk_id || user?.pk || user?.id) !== account.id || (count !== 0 && count !== "0")) {
+          throw new Error("Instagram returned an empty " + kind + " list that could not be verified. No comparison was saved. Check your connections in Instagram before trying again.");
+        }
+      };
+      if (checkpoint?.done) { await verifyEmpty(); return users; }
       let cursor = checkpoint?.cursor || "";
       for (let page = seen.size; page < 10000; page++) {
         if (page > 0 && page % 8 === 0) await pause(15000);
-        const params = new URLSearchParams({ count: kind === "following" ? "200" : "25", search_surface: "follow_list_page" });
-        if (kind === "following") params.set("order", "date_followed_latest");
+        const params = new URLSearchParams({ count: kind === "following" ? "100" : "25" });
+        if (kind === "followers") params.set("search_surface", "follow_list_page");
         if (cursor) params.set("max_id", cursor);
         const data = await request("friendships/" + account.id + "/" + kind + "/?" + params, { signal });
         if (data.should_limit_list_of_followers === true || data.should_limit_list_of_followings === true) {
@@ -204,7 +213,7 @@
         }
         if (!Array.isArray(data.users)) throw new Error("Instagram's list format changed. Scan stopped.");
         for (const user of data.users) {
-          const userId = id(user.pk || user.id);
+          const userId = id(user.pk_id || user.pk || user.id);
           const username = String(user.username || "").toLowerCase();
           if (!userId || !/^[a-z0-9._]{1,30}$/.test(username)) throw new Error("Instagram returned an incomplete account entry.");
           users.set(userId, {
@@ -220,7 +229,8 @@
         }
         if (next && seen.has(next)) throw new Error("Instagram repeated a page. No comparison was made.");
         if (next) seen.add(next);
-        await onCheckpoint?.({ users: [...users.values()], cursor: next, seen: [...seen], done: !next, order: kind === "following" ? "date_followed_latest" : null });
+        if (!next) await verifyEmpty();
+        await onCheckpoint?.({ users: [...users.values()], cursor: next, seen: [...seen], done: !next, order: kind === "following" ? "default" : null });
         progress?.(kind, users.size);
         if (!next || allMatched()) return users;
         cursor = next;

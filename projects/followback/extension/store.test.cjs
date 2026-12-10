@@ -95,3 +95,10 @@ test("verification checks remain paused until explicitly acknowledged", async ()
   await f.store.clearRestriction("100");
   assert.equal(await f.store.restriction("100"), null);
 });
+test("discards legacy false-zero results but retains independently verified empty results", async () => {
+  const f = fixture();
+  await f.store.save({ accountId: "100", snapshot: { completedAt: f.now(), followingCount: 0, users: [] } });
+  assert.equal((await f.store.load("100")).snapshot, null);
+  await f.store.save({ accountId: "100", snapshot: { completedAt: f.now(), followingCount: 0, emptyFollowingVerified: true, users: [] } });
+  assert((await f.store.load("100")).snapshot);
+});

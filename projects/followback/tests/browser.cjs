@@ -148,21 +148,39 @@ async function fixture(browser, handler, seeded = true) {
     for (const empty of [false, true]) {
       const s = await fixture(browser, url => {
         if (url.pathname.includes("web_form_data")) return { body: { status: "ok", form_data: {} } };
+        if (url.pathname === "/api/v1/users/100/info/") return { body: { status: "ok", user: { pk: "100", following_count: 0 } } };
         if (url.pathname.includes("/following/")) return { body: { status: "ok", users: empty ? [] : users.map(user => ({ pk: user.id, username: user.username, profile_pic_url: "https://scontent.cdninstagram.com/" + user.id + ".jpg" })) } };
         assert(url.pathname.includes("/followers/"));
         return { body: { status: "ok", users: users.map(user => ({ pk: user.id, username: user.username })), next_max_id: "unneeded-page" } };
       }, false);
       await s.panel.getByRole("button", { name: "Scan my account", exact: true }).click();
       await s.panel.getByRole("status").filter({ hasText: "Compared" }).waitFor();
-      assert.equal(s.calls.length, empty ? 2 : 3);
+      assert.equal(s.calls.length, 3);
       assert.equal(s.data[key].snapshot.users.length, 0);
       assert.equal(s.data[key].snapshot.followersCount, null);
       assert.equal(s.data[key].pending, null);
       assert(s.calls[1].pathname.includes("/following/"));
-      assert.equal(s.calls[1].searchParams.get("order"), "date_followed_latest");
+      assert.equal(s.calls[1].searchParams.has("order"), false);
+      assert.equal(s.calls[1].searchParams.get("count"), "100");
       assert.deepEqual(s.errors, []);
       await s.context.close();
     }
+    const emptyResponse = await fixture(browser, url => {
+      if (url.pathname.includes("web_form_data")) return { body: { status: "ok", form_data: {} } };
+      if (url.pathname.includes("/following/")) return { body: { status: "ok", users: [] } };
+      assert.equal(url.pathname, "/api/v1/users/100/info/");
+      return { body: { status: "ok", user: { pk: "100", following_count: 300 } } };
+    });
+    await emptyResponse.panel.getByRole("searchbox").waitFor();
+    const previousSnapshot = structuredClone(emptyResponse.data[key].snapshot);
+    await emptyResponse.panel.getByRole("button", { name: "Refresh from start", exact: true }).click();
+    await emptyResponse.panel.getByRole("status").filter({ hasText: "empty following list" }).waitFor();
+    assert.deepEqual(emptyResponse.data[key].snapshot, previousSnapshot);
+    assert.equal(emptyResponse.data[key].pending.following, null);
+    assert.equal(emptyResponse.calls.length, 3);
+    assert.equal(await emptyResponse.panel.locator(".accounts li").count(), 3);
+    assert.deepEqual(emptyResponse.errors, []);
+    await emptyResponse.context.close();
     let denied = false;
     const resumed = await fixture(browser, url => {
       if (url.pathname.includes("web_form_data")) return { body: { status: "ok", form_data: {} } };
@@ -192,6 +210,6 @@ async function fixture(browser, handler, seeded = true) {
     assert.equal(resumed.data[key].pending, null);
     assert.deepEqual(resumed.errors, []);
     await resumed.context.close();
-    console.log("Browser checks passed: Review automatically loads only the current photo, expired image recovery, no failed-photo retry loop, List sends no automatic API lookups, cached views, local Keep during restrictions, persisted cooldown, Retry-After, manual verification acknowledgement, early scan completion, and checkpoint resume. All requests mocked; no live account changes.");
+    console.log("Browser checks passed: automatic Review photos, no List API lookups, verified empty scans, false-zero rejection preserves previous results, cached views, local Keep during restrictions, persisted cooldown, Retry-After, early scan completion, and checkpoint resume. All requests mocked; no live account changes.");
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

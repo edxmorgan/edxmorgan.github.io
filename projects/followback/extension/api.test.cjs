@@ -28,7 +28,7 @@ test("accepts nested identity and missing optional username", async () => {
     [{ status: "ok", form_data: {} }, null],
     [{ status: "ok" }, null]
   ]) {
-    const { client, calls } = setup([response, { status: "ok", users: [] }]);
+    const { client, calls } = setup([response, { status: "ok", users: [] }, { status: "ok", user: { pk: "100", follower_count: 0 } }]);
     assert.deepEqual(await client.identify(), { id: "100", username });
     await client.connections("followers");
     assert.match(calls[1].url, /friendships\/100\/followers/);
@@ -51,8 +51,8 @@ test("identifies self, paginates completely, and compares numeric IDs", async ()
   assert.deepEqual(compare(followers, following), [{ id: "3", username: "nonmutual", fullName: "", photoUrl: "" }]);
   assert.match(calls[2].url, /max_id=page2/);
   assert.equal(new URL(calls[1].url).searchParams.get("count"), "25");
-  assert.equal(new URL(calls[3].url).searchParams.get("count"), "200");
-  assert.equal(new URL(calls[3].url).searchParams.get("order"), "date_followed_latest");
+  assert.equal(new URL(calls[3].url).searchParams.get("count"), "100");
+  assert.equal(new URL(calls[3].url).searchParams.has("order"), false);
   assert(calls.every(call => call.method === "GET" && call.credentials === "include"));
 });
 test("rejects truncated lists and repeated cursors", async () => {
@@ -270,11 +270,41 @@ test("reads remaining follower pages when any followed ID is unconfirmed", async
   assert.equal(calls.length, 2);
   assert.equal(compare(followers, new Map([["2", { id: "2", username: "other" }]])).length, 1);
 });
-test("restarts an old ranked following cursor before using stable ordering", async () => {
-  const { client, calls } = setup([{ status: "ok", users: [] }]);
+test("restarts a sorted following cursor before using the compatible list query", async () => {
+  const { client, calls } = setup([{ status: "ok", users: [{ pk_id: "1", username: "friend" }] }]);
   client.bindAccount("100");
   await client.connections("following", undefined, undefined, { checkpoint: { users: [], cursor: "old", seen: ["old"], done: false } });
   assert.equal(new URL(calls[0].url).searchParams.has("max_id"), false);
+});
+test("empty lists require a matching account and independently verified zero count", async () => {
+  for (const kind of ["following", "followers"]) {
+    const field = kind === "following" ? "following_count" : "follower_count";
+    for (const user of [{ pk: "100", [field]: 12 }, { pk: "999", [field]: 0 }, { pk: "100" }]) {
+      const { client, calls } = setup([{ status: "ok", users: [] }, { status: "ok", user }]);
+      client.bindAccount("100");
+      let checkpoint = null;
+      await assert.rejects(client.connections(kind, undefined, undefined, { onCheckpoint: value => { checkpoint = value; } }), /empty .* list/);
+      assert.equal(checkpoint, null);
+      assert.equal(calls.length, 2);
+    }
+    const { client } = setup([{ status: "ok", users: [] }, { status: "ok", user: { pk: "100", [field]: 0 } }]);
+    client.bindAccount("100");
+    assert.equal((await client.connections(kind)).size, 0);
+  }
+});
+test("old empty completed checkpoints cannot bypass zero-count verification", async () => {
+  const { client } = setup([{ status: "ok", user: { pk: "100", following_count: 10 } }]);
+  client.bindAccount("100");
+  await assert.rejects(client.connections("following", undefined, undefined, { checkpoint: { users: [], done: true } }), /empty following list/);
+});
+test("a restriction during empty-list verification is persisted without retries", async () => {
+  const restrictions = [];
+  const { client, calls } = setup([{ status: "ok", users: [] }, { http: 429 }], { onRestriction: value => { restrictions.push(value); } });
+  client.bindAccount("100");
+  await assert.rejects(client.connections("following"), /restricted/);
+  await assert.rejects(client.connections("following"), /Requests stopped/);
+  assert.equal(calls.length, 2);
+  assert.equal(restrictions[0].status, 429);
 });
 test("persistent request guard runs before native metadata or any network write", async () => {
   let metadata = 0;

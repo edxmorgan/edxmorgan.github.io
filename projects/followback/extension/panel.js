@@ -29,7 +29,7 @@
   panel.setAttribute("aria-label", "Followback");
   const header = make("header", "", panel);
   make("h1", "Followback", header);
-  make("small", "1.4.1", header);
+  make("small", "1.4.2", header);
   const close = make("button", "Close", header);
   const controls = make("div", "", panel);
   controls.className = "controls";
@@ -391,6 +391,7 @@
         record.snapshot = {
           users: Session.compare(followers, following), removedIds: [],
           followersCount: pending.followers?.done ? followers.size : null, followingCount: following.size,
+          emptyFollowingVerified: following.size === 0,
           startedAt: pending.startedAt, completedAt: Date.now()
         };
         Cache.prepareReview(record.snapshot);

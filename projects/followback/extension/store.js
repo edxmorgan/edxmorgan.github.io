@@ -14,7 +14,8 @@
     const fresh = (date, age) => Number.isFinite(date) && date <= now() && now() - date < age;
     const clean = record => {
       if (!record || record.version !== 1) return null;
-      const snapshot = fresh(record.snapshot?.completedAt, CACHE_AGE) ? record.snapshot : null;
+      const unverifiedEmpty = record.snapshot?.followingCount === 0 && record.snapshot.emptyFollowingVerified !== true;
+      const snapshot = !unverifiedEmpty && fresh(record.snapshot?.completedAt, CACHE_AGE) ? record.snapshot : null;
       const pending = fresh(record.pending?.startedAt, RESUME_AGE) ? record.pending : null;
       return snapshot || pending ? { ...record, snapshot, pending } : null;
     };
