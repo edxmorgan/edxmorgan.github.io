@@ -170,13 +170,14 @@ test("extracts operation identifiers without executing page code", async () => {
   const script = { textContent: JSON.stringify({ define: [
     ["DTSGInitialData", [], { token: "test-dtsg" }],
     ["LSD", [], { token: "test-lsd" }],
-    ["SiteData", [], { client_revision: 5 }]
+    ["SiteData", [], { client_revision: 5, comet_env: 7, haste_session: "build.session", hsi: "123", __spin_r: 5, __spin_b: "trunk", __spin_t: 1234 }]
   ] }) };
   const doc = { querySelectorAll: () => [script], scripts: [{ textContent: source }] };
   const config = await nativeConfig(doc, () => { throw new Error("No fetch expected"); });
   assert.equal(config.docId, "123456");
   assert.equal(config.dtsg, "test-dtsg");
   assert.equal(config.revision, 5);
+  assert.deepEqual(config.requestParams, { __comet_req: "7", __hs: "build.session", __hsi: "123", __spin_r: "5", __spin_b: "trunk", __spin_t: "1234" });
 });
 test("loads unfollow metadata from a profile without replacing current session tokens", async () => {
   const original = globalThis.DOMParser;
@@ -365,4 +366,35 @@ test("HTTP 403 alone is not evidence of a security challenge", async () => {
   client.bindAccount("100");
   await assert.rejects(client.connections("following"), /restricted/);
   assert.equal(restrictions[0].kind, "access_denied");
+});
+test("unfollow includes current native build fields without allowing target or token overrides", async () => {
+  const { client, calls } = setup([{ data: { xdt_destroy_friendship: { id: "123", friendship_status: { following: false } } } }], {
+    native: async () => ({ ...await native(), revision: 5, requestParams: {
+      __comet_req: "7", __hs: "build.session", __hsi: "1234", __spin_r: "5", __spin_b: "trunk", __spin_t: "123456",
+      av: "999", fb_dtsg: "wrong", variables: JSON.stringify({ target_user_id: "999" }), doc_id: "999"
+    } })
+  });
+  client.bindAccount("100");
+  await client.unfollow({ id: "123", username: "friend" });
+  assert.equal(calls.length, 1);
+  const body = new URLSearchParams(calls[0].body);
+  assert.equal(body.get("__comet_req"), "7");
+  assert.equal(body.get("__spin_r"), "5");
+  assert.equal(body.get("__spin_b"), "trunk");
+  assert.equal(body.get("__spin_t"), "123456");
+  assert.equal(body.get("__hs"), "build.session");
+  assert.equal(body.get("__hsi"), "1234");
+  assert.equal(body.get("av"), "100");
+  assert.equal(body.get("fb_dtsg"), "test-dtsg");
+  assert.equal(body.get("doc_id"), "111");
+  assert.equal(JSON.parse(body.get("variables")).target_user_id, "123");
+});
+test("accepts the alternate native response only with an explicit matching confirmation", async () => {
+  for (const [id, following, succeeds] of [["123", false, true], ["999", false, false], ["123", true, false]]) {
+    const { client, calls } = setup([{ data: { xdt_instagram_api__v1__friendships__unfollow__update: { id, friendship_status: { following } } } }]);
+    client.bindAccount("100");
+    if (succeeds) await client.unfollow({ id: "123" });
+    else await assert.rejects(client.unfollow({ id: "123" }), /did not confirm/);
+    assert.equal(calls.length, 1);
+  }
 });

@@ -104,7 +104,16 @@
     }
     if (!docId) throw new Error("Instagram's unfollow metadata could not be loaded. Refresh Instagram and try again.");
     operationIds.set(document, docId);
-    return { docId, dtsg: modules.DTSGInitialData.token, lsd: modules.LSD.token, revision: modules.SiteData?.client_revision };
+    const site = modules.SiteData || {};
+    const requestParams = {};
+    for (const [target, key] of Object.entries({
+      __comet_req: "comet_env", __hs: "haste_session", __hsi: "hsi",
+      __spin_r: "__spin_r", __spin_b: "__spin_b", __spin_t: "__spin_t"
+    })) {
+      const value = site[key];
+      if (["string", "number"].includes(typeof value) && String(value).length <= 2048) requestParams[target] = String(value);
+    }
+    return { docId, dtsg: modules.DTSGInitialData.token, lsd: modules.LSD.token, revision: site.client_revision, requestParams };
   }
   function createClient({ fetcher, cookie, native, claim = () => "", beforeRequest = async () => {}, onRestriction = async () => {}, pause = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
     let account = null, blocked = false, lastRequest = 0;
@@ -277,12 +286,17 @@
         server_timestamps: "true", doc_id: config.docId,
         variables: JSON.stringify({ target_user_id: targetId, container_module: "profile", nav_chain: "PolarisProfilePostsTabRoot:profilePage:1:via_cold_start" })
       });
+      // Only allow native transport fields; account IDs, tokens and variables stay controlled here.
+      for (const field of ["__comet_req", "__hs", "__hsi", "__spin_r", "__spin_b", "__spin_t"]) {
+        const value = config.requestParams?.[field];
+        if (["string", "number"].includes(typeof value) && String(value).length <= 2048) body.set(field, String(value));
+      }
       if (config.revision) body.set("__rev", String(config.revision));
       const data = await request("", {
         method: "POST", signal, graphql: true, body: body.toString(),
         extraHeaders: { "X-FB-Friendly-Name": "usePolarisUnfollowMutation", "X-FB-LSD": config.lsd }
       });
-      const result = data.data?.xdt_destroy_friendship;
+      const result = data.data?.xdt_destroy_friendship || data.data?.xdt_instagram_api__v1__friendships__unfollow__update;
       if (result?.friendship_status?.following !== false || (result.id && String(result.id) !== targetId)) {
         throw new Error("Instagram did not confirm the unfollow. Check the profile before trying again.");
       }
