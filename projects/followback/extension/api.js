@@ -1,6 +1,19 @@
 (function (root) {
   "use strict";
   const operationIds = new WeakMap();
+  function refusal(data = {}, status = 200) {
+    const errors = Array.isArray(data?.errors) ? data.errors : [];
+    const text = [data?.message, data?.error_type, data?.feedback_message,
+      ...errors.map(error => error?.message)].filter(value => typeof value === "string").join(" ").toLowerCase();
+    const codes = [...new Set([data?.error_code, ...errors.map(error => error?.code)]
+      .map(value => String(value ?? "")).filter(value => /^\d{1,16}$/.test(value)))];
+    const kind = status === 429 ? "rate_limit"
+      : data?.require_login || status === 401 || /login_required|not logged in/.test(text) ? "login"
+      : data?.challenge || data?.checkpoint_url || /challenge_required|checkpoint_required/.test(text) ? "challenge"
+      : /feedback_required|rate_limit|please wait|try again later|temporarily blocked|we limit how often/.test(text) ? "action_block"
+      : status === 403 ? "access_denied" : "api_error";
+    return { status, kind, codes };
+  }
   function photoUrl(value) {
     try {
       const url = new URL(value);
@@ -134,8 +147,13 @@
       if (receivedClaim) updatedClaim = receivedClaim;
       if ([401, 403, 429].includes(response.status)) {
         blocked = true;
-        await onRestriction({ status: response.status, retryAfter: response.headers?.get("retry-after") });
-        throw new Error("Instagram requires a login check or has restricted requests. Scan stopped; open Instagram to resolve it.");
+        let body;
+        try { body = response.text ? JSON.parse((await response.text()).replace(/^\s*for\s*\(;;\);\s*/, "")) : await response.json(); } catch (_) { body = {}; }
+        const reason = refusal(body, response.status);
+        await onRestriction({ ...reason, retryAfter: response.headers?.get("retry-after") });
+        throw new Error(reason.kind === "login" || reason.kind === "challenge"
+          ? "Instagram requires a login or security check. Requests stopped."
+          : "Instagram restricted this request (HTTP " + response.status + "). Requests stopped; no automatic retry.");
       }
       if (!response.ok) throw new Error("Instagram returned HTTP " + response.status + ". No complete results are available.");
       let data;
@@ -145,16 +163,21 @@
           : await response.json();
       } catch (_) {
         blocked = true;
-        await onRestriction({ status: 403 });
+        await onRestriction({ status: 200, kind: "unconfirmed", codes: [] });
         throw new Error(method === "POST"
           ? "Instagram returned no confirmation for this unfollow. Open the profile to check before retrying."
           : "Instagram did not return account data. Open Instagram and check your login.");
       }
-      if ((!graphql && data.status !== "ok") || data.errors?.length ||
+      if (data.status === "fail" || (!graphql && data.status !== "ok") || data.errors?.length ||
           data.challenge || data.checkpoint_url || data.require_login) {
         blocked = true;
-        await onRestriction({ status: data.require_login ? 401 : 403 });
-        throw new Error("Instagram refused the request. Resolve any login or account check before trying again.");
+        const reason = refusal(data);
+        await onRestriction(reason);
+        const detail = reason.codes.length ? " (API codes: " + reason.codes.join(", ") + ")" : "";
+        throw new Error(reason.kind === "login" || reason.kind === "challenge"
+          ? "Instagram requires a login or security check" + detail + ". Requests stopped."
+          : reason.kind === "action_block" ? "Instagram temporarily blocked this action" + detail + ". Requests paused; no automatic retry."
+          : "Instagram refused this request" + detail + ". This does not confirm a login or security challenge. Check the profile before retrying.");
       }
       if (account) checkSession();
       return data;
@@ -291,7 +314,7 @@
     return [...following.values()].filter(user => !followers.has(user.id))
       .sort((a, b) => a.username.localeCompare(b.username));
   }
-  const api = { createClient, compare, nativeConfig, operationId, photoUrl };
+  const api = { createClient, compare, nativeConfig, operationId, photoUrl, refusal };
   root.FollowbackSession = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(globalThis);

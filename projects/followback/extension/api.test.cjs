@@ -327,3 +327,42 @@ test("reports restrictions to durable storage before returning an error", async 
   await assert.rejects(client.unfollow({ id: "1" }), /Requests stopped/);
   assert.equal(calls.length, 1);
 });
+test("unknown GraphQL failures are not presented as security challenges", async () => {
+  const restrictions = [];
+  const { client, calls } = setup([{ errors: [{ code: 12345, message: "Internal failure: PRIVATE_TEST_TOKEN" }] }], {
+    onRestriction: value => { restrictions.push(value); }
+  });
+  client.bindAccount("100");
+  await assert.rejects(client.unfollow({ id: "123" }), error => {
+    assert.match(error.message, /API codes: 12345/);
+    assert.match(error.message, /does not confirm/);
+    assert(!error.message.includes("PRIVATE_TEST_TOKEN"));
+    return true;
+  });
+  assert.equal(restrictions[0].kind, "api_error");
+  assert.deepEqual(restrictions[0].codes, ["12345"]);
+  await assert.rejects(client.unfollow({ id: "123" }), /Requests stopped/);
+  assert.equal(calls.length, 1);
+});
+test("distinguishes explicit challenges from temporary action blocks", async () => {
+  for (const [body, kind] of [
+    [{ status: "fail", message: "challenge_required", checkpoint_url: "/challenge/" }, "challenge"],
+    [{ status: "fail", message: "login_required" }, "login"],
+    [{ status: "fail", message: "feedback_required" }, "action_block"],
+    [{ errors: [{ message: "We limit how often you can do certain things" }] }, "action_block"]
+  ]) {
+    const restrictions = [];
+    const { client, calls } = setup([body], { onRestriction: value => { restrictions.push(value); } });
+    client.bindAccount("100");
+    await assert.rejects(client.unfollow({ id: "123" }));
+    assert.equal(restrictions[0].kind, kind);
+    assert.equal(calls.length, 1);
+  }
+});
+test("HTTP 403 alone is not evidence of a security challenge", async () => {
+  const restrictions = [];
+  const { client } = setup([{ http: 403 }], { onRestriction: value => { restrictions.push(value); } });
+  client.bindAccount("100");
+  await assert.rejects(client.connections("following"), /restricted/);
+  assert.equal(restrictions[0].kind, "access_denied");
+});

@@ -136,13 +136,40 @@ async function fixture(browser, handler, seeded = true) {
       assert(r.data[safetyKey]);
       assert(await r.panel.getByRole("button", { name: "Scan my account", exact: true }).isDisabled());
       if (status === 403) {
-        await r.panel.getByRole("button", { name: "I completed Instagram's check", exact: true }).click();
+        await r.panel.getByRole("button", { name: "I checked Instagram", exact: true }).click();
         await r.panel.getByRole("status").filter({ hasText: "Ready." }).waitFor();
         assert.equal(r.data[safetyKey], undefined);
       }
       assert.equal(r.calls.length, 1);
       assert.deepEqual(r.errors, []);
       await r.context.close();
+    }
+
+    for (const [body, kind, button] of [
+      [{ status: "fail", message: "feedback_required" }, "action_block", null],
+      [{ status: "fail", message: "challenge_required" }, "challenge", "I completed Instagram's check"],
+      [{ status: "fail", errors: [{ code: 12345, message: "Internal failure PRIVATE_TEST_TOKEN" }] }, "api_error", "I checked Instagram"]
+    ]) {
+      const refusal = await fixture(browser, () => ({ body }));
+      await refusal.panel.getByRole("searchbox").waitFor();
+      const snapshot = structuredClone(refusal.data[key].snapshot);
+      await refusal.panel.getByRole("button", { name: "Load photo", exact: true }).first().click();
+      await refusal.panel.getByRole("status").filter({ hasText: "Requests paused" }).waitFor();
+      assert.equal(refusal.data[safetyKey].kind, kind);
+      assert.deepEqual(refusal.data[key].snapshot, snapshot);
+      if (button) await refusal.panel.getByRole("button", { name: button, exact: true }).waitFor();
+      else assert.equal(await refusal.panel.getByRole("button", { name: "I completed Instagram's check", exact: true }).count(), 0);
+      if (kind === "api_error") {
+        const text = await refusal.panel.getByRole("region", { name: "Followback" }).textContent();
+        assert(text.includes("12345"));
+        assert(!text.includes("PRIVATE_TEST_TOKEN"));
+      }
+      await refusal.panel.getByRole("button", { name: "Close", exact: true }).click();
+      await refusal.open();
+      await refusal.panel.getByRole("status").filter({ hasText: "Requests paused" }).waitFor();
+      assert.equal(refusal.calls.length, 1);
+      assert.deepEqual(refusal.errors, []);
+      await refusal.context.close();
     }
 
     for (const empty of [false, true]) {

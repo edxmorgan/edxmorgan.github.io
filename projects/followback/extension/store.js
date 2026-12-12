@@ -57,7 +57,9 @@
           const previous = data[name];
           await storage.set({ [name]: {
             until: Math.max(previous?.until || 0, value.until),
-            needsVerification: !!(previous?.needsVerification || value.needsVerification)
+            needsVerification: !!(previous?.needsVerification || value.needsVerification),
+            kind: previous?.needsVerification ? previous.kind || "unknown" : value.kind || "unknown",
+            codes: previous?.needsVerification ? previous.codes || [] : value.codes || []
           } });
         });
       },

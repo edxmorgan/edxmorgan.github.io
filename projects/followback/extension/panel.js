@@ -29,7 +29,7 @@
   panel.setAttribute("aria-label", "Followback");
   const header = make("header", "", panel);
   make("h1", "Followback", header);
-  make("small", "1.4.2", header);
+  make("small", "1.4.3", header);
   const close = make("button", "Close", header);
   const controls = make("div", "", panel);
   controls.className = "controls";
@@ -118,9 +118,13 @@
   const accountId = client.sessionAccountId();
   function paused() { return !!restriction && (restriction.until > Date.now() || restriction.needsVerification); }
   function pauseMessage() {
-    return restriction?.until > Date.now()
-      ? "Requests paused until " + new Date(restriction.until).toLocaleString() + ". Cached results and Keep remain available."
-      : "Requests paused. Complete Instagram's login or security check. Cached results and Keep remain available.";
+    const detail = restriction?.codes?.length ? " API codes: " + restriction.codes.join(", ") + "." : "";
+    const reason = restriction?.until > Date.now()
+      ? "Requests paused until " + new Date(restriction.until).toLocaleString() + "."
+      : ["login", "challenge"].includes(restriction?.kind)
+        ? "Requests paused. Complete Instagram's login or security check."
+        : "Requests paused after a refused or unconfirmed request. A security challenge was not confirmed. Check Instagram before continuing.";
+    return reason + detail + " Cached results and Keep remain available.";
   }
   async function ensureAllowed() {
     checkAccount();
@@ -133,10 +137,11 @@
       throw error;
     }
   }
-  async function pauseRequests({ status: code, retryAfter }) {
+  async function pauseRequests({ status: code, retryAfter, kind = code === 429 ? "rate_limit" : code === 401 ? "login" : "access_denied", codes = [] }) {
     const seconds = Number(retryAfter);
     const headerTime = retryAfter ? (Number.isFinite(seconds) ? Date.now() + Math.max(0, seconds) * 1000 : Date.parse(retryAfter)) : 0;
-    restriction = { until: code === 429 ? Math.max(Date.now() + 3600000, headerTime || 0) : Date.now(), needsVerification: code !== 429 };
+    const cooldown = kind === "rate_limit" || kind === "action_block";
+    restriction = { until: cooldown ? Math.max(Date.now() + 3600000, headerTime || 0) : Date.now(), needsVerification: !cooldown, kind, codes };
     await store.restrict(accountId, restriction);
     restriction = await store.restriction(accountId);
     render();
@@ -168,6 +173,7 @@
     safety.textContent = paused() ? pauseMessage() : "";
     safety.hidden = !paused();
     verified.hidden = !restriction?.needsVerification;
+    verified.textContent = ["login", "challenge"].includes(restriction?.kind) ? "I completed Instagram's check" : "I checked Instagram";
     verified.disabled = busy || !!photoPending || restriction?.until > Date.now();
     clearTimeout(safetyTimer);
     if (restriction?.until > Date.now()) safetyTimer = setTimeout(() => { if (host.isConnected) render(); }, Math.min(2147483647, restriction.until - Date.now() + 50));

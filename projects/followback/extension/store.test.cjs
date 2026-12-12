@@ -102,3 +102,11 @@ test("discards legacy false-zero results but retains independently verified empt
   await f.store.save({ accountId: "100", snapshot: { completedAt: f.now(), followingCount: 0, emptyFollowingVerified: true, users: [] } });
   assert((await f.store.load("100")).snapshot);
 });
+test("retains the refusal category and safe diagnostic codes across cache clearing", async () => {
+  const f = fixture();
+  await f.store.restrict("100", { until: f.now(), needsVerification: true, kind: "api_error", codes: ["12345"] });
+  await f.store.clear("100");
+  const saved = await f.store.restriction("100");
+  assert.equal(saved.kind, "api_error");
+  assert.deepEqual(saved.codes, ["12345"]);
+});
